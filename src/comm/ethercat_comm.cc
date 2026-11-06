@@ -33,7 +33,6 @@
 #include "ghand/logging.h"
 #include "logging_macros.h"
 #include "modbus_codec.h"
-#include "product_config_loader.h"
 
 constexpr int kEcTimeoutMon = 500;
 constexpr int kSdoWriteSettleMs = 20;
@@ -59,13 +58,7 @@ constexpr uint16_t kSdoSerialNumber = 0x2009;
 
 // SDO subindices
 
-constexpr size_t kGHand5HandHeaderSize = 2 + 6 + 12 + 6 + 2;     // 28
-constexpr size_t kGHandLite1HandHeaderSize = 2 + 6 + 6 + 6 + 2;  // 22
-
 constexpr size_t kEthercatJointTpdoSize = 10;
-
-constexpr size_t kGHand5JointDataSize = 12;
-constexpr size_t kGHandLite1JointDataSize = 8;
 
 const std::array<JointId, 13> kStallToleranceJoints = {
     {JointId::THUMB_MCP, JointId::THUMB_TMC_FE, JointId::THUMB_TMC_AA,
@@ -98,8 +91,8 @@ bool UsesLite1Layout(const ProductConfig& config) {
 }
 
 size_t HandHeaderSize(const ProductConfig& config) {
-  return UsesLite1Layout(config) ? kGHandLite1HandHeaderSize
-                                 : kGHand5HandHeaderSize;
+  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return 0;
+  return HandFeedbackBytes(config.hand_feedback_format);
 }
 
 std::vector<JointId> ControlledJoints(const ProductConfig& config) {
@@ -113,24 +106,20 @@ std::vector<JointId> ControlledJoints(const ProductConfig& config) {
 }
 
 size_t EthercatRxpdoSize(const ProductConfig& config) {
-  size_t joint_size =
-      UsesLite1Layout(config) ? kGHandLite1JointDataSize : kGHand5JointDataSize;
-  return config.joint_limits.size() * joint_size + 2;
+  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return 0;
+  return ControlledJoints(config).size() *
+             JointCommandBytes(config.joint_command_format) + 2;
 }
 
-size_t EthercatTxpdoSize(const ProductConfig& config,
-                         bool compat_thumb = false) {
-  size_t size = HandHeaderSize(config) +
+size_t EthercatTxpdoSize(const ProductConfig& config) {
+  const size_t header_size = HandHeaderSize(config);
+  if (header_size == 0) return 0;
+  size_t size = header_size +
                 config.valid_joints.size() * kEthercatJointTpdoSize;
   if (config.has_tactile) {
     size += 2;
     for (size_t i = 0; i < config.tactile_regions.size(); ++i) {
       int count = config.tactile_regions[i].sensor_count;
-      // The shortened thumb layout is a G5 firmware variant only; Lite1
-      // follows the L1 V2.1 tactile mapping exactly.
-      if (compat_thumb && !UsesLite1Layout(config) && i == 0 && count > 28) {
-        count = 28;
-      }
       size += 6 + count * 3;
     }
   }
@@ -302,16 +291,6 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
     device_lock_.Release();
     return -3;
   }
-  if (config_.valid_joints.empty()) {
-    config_ = FindConfigByName(hands_.front().device_info.device_name);
-    if (config_.valid_joints.empty()) {
-      GHAND_LOG_ERROR("Unknown product \""
-                      << hands_.front().device_info.device_name
-                      << "\" reported by slave " << hands_.front().slave_index);
-      device_lock_.Release();
-      return -3;
-    }
-  }
   rxpdo_size_ = EthercatRxpdoSize(config_);
   rxpdo_buffers_.assign(static_cast<size_t>(soem_->ctx.slavecount) + 1,
                         std::vector<uint8_t>(sizeof(rxpdo_buffer_), 0));
@@ -321,8 +300,7 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
   for (const auto& hand : hands_) {
     auto& entry = soem_->ctx.slavelist[hand.slave_index];
     if (entry.Obytes != rxpdo_size_ ||
-        (entry.Ibytes != EthercatTxpdoSize(config_) &&
-         entry.Ibytes != EthercatTxpdoSize(config_, true))) {
+        entry.Ibytes != EthercatTxpdoSize(config_)) {
       GHAND_LOG_ERROR(
           "EtherCAT PDO mapping does not match the configured product");
       hands_.clear();
@@ -1114,7 +1092,9 @@ void EtherCATComm::ParseHandAndJoints(const uint8_t* data, size_t size,
                                       std::vector<JointData>* parsed_joints,
                                       HandData* parsed_temperature) const {
   *parsed_temperature = HandData{};
-  if (*offset + HandHeaderSize(config_) > size) return;
+  if (config_.joint_command_format == JointCommandFormat::UNSPECIFIED ||
+      *offset + HandHeaderSize(config_) > size) return;
+  const auto& format = config_.hand_feedback_format;
 
   uint16_t hand_state;
   int16_t temperature;
@@ -1123,17 +1103,16 @@ void EtherCATComm::ParseHandAndJoints(const uint8_t* data, size_t size,
   *offset += sizeof(hand_state);
 
   memcpy(parsed_temperature->error_warn.data(), data + *offset,
-         parsed_temperature->error_warn.size());
-  *offset += parsed_temperature->error_warn.size();
+         format.warning_bytes);
+  *offset += format.warning_bytes;
 
-  size_t fault_size =
-      UsesLite1Layout(config_) ? 6 : parsed_temperature->error_fault.size();
-  memcpy(parsed_temperature->error_fault.data(), data + *offset, fault_size);
-  *offset += fault_size;
+  memcpy(parsed_temperature->error_fault.data(), data + *offset,
+         format.fault_bytes);
+  *offset += format.fault_bytes;
 
   memcpy(parsed_temperature->error_critical.data(), data + *offset,
-         parsed_temperature->error_critical.size());
-  *offset += parsed_temperature->error_critical.size();
+         format.critical_bytes);
+  *offset += format.critical_bytes;
 
   memcpy(&temperature, data + *offset, sizeof(temperature));
   *offset += sizeof(temperature);
@@ -1181,7 +1160,7 @@ void EtherCATComm::ParseHandAndJoints(const uint8_t* data, size_t size,
 }
 
 std::map<TactileSensorId, TactileData> EtherCATComm::ParseTactileData(
-    const uint8_t* data, size_t size, size_t* offset, bool compat_thumb) const {
+    const uint8_t* data, size_t size, size_t* offset) const {
   std::map<TactileSensorId, TactileData> tactile_data;
   uint8_t sensor_state = 0;
 
@@ -1200,7 +1179,7 @@ std::map<TactileSensorId, TactileData> EtherCATComm::ParseTactileData(
       *offset += 6;
     }
 
-    int count = compat_thumb && i == 0 ? 28 : rc.sensor_count;
+    int count = rc.sensor_count;
     int sample_size = count * 3;
     if (count > 0 && *offset + sample_size <= size) {
       region.distributed_force = ParseSampleForces(data + *offset, count);
@@ -1220,9 +1199,7 @@ void EtherCATComm::ParseAndNotify(const uint8_t* data, size_t size,
     return;
   }
 
-  size_t full = EthercatTxpdoSize(config_);
-  size_t compat = EthercatTxpdoSize(config_, true);
-  if (size != full && size != compat) {
+  if (size != EthercatTxpdoSize(config_)) {
     return;
   }
   size_t offset = 0;
@@ -1263,7 +1240,7 @@ void EtherCATComm::ParseAndNotify(const uint8_t* data, size_t size,
 
   if (config_.has_tactile && offset < size) {
     std::map<TactileSensorId, TactileData> tactile_data =
-        ParseTactileData(data, size, &offset, size == compat && compat != full);
+        ParseTactileData(data, size, &offset);
     try {
       if (tactile_cb) {
         tactile_cb(slave, tactile_data);

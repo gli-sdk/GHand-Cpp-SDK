@@ -19,7 +19,7 @@ GHand C++ SDK 用于控制 GHand 灵巧手，支持 EtherCAT、CANFD 和 RS485 �
 - 可选 Qt 6 触觉显示界面，包含整手视图、触点图和 60 秒三轴力曲线
 - 关节状态与触觉数据的实时数据回调
 - 支持左手和右手设备
-- 通过设备名称匹配自动识别产品
+- 显式选择 GHand5 / GHandLite1，并校验设备名称
 - 支持同款左右手共用一条总线，控制与反馈按手隔离
 - 提供 Windows DLL 与 Linux 共享库构建
 
@@ -246,9 +246,9 @@ CUSTOM 同一手指仲裁组内的控制模式和反馈环必须一致，禁用�
 ./01_basic_connection --help
 ```
 
-`--product` 支持 `ghand5`、`ghandlite1`、`auto`；`--comm` 支持 `ethercat`（或 `ethcat`）、`canfd`、`rs485`。实际功能仍受产品及通信协议支持范围限制。`--device` 指定适配器；`06_multi_hand` 默认扫描所有适配器，指定设备后仅使用该适配器。
+`--product` 支持 `ghand5`、`ghandlite1`；`--comm` 支持 `ethercat`、`canfd`、`rs485`。实际功能仍受产品及通信协议支持范围限制。`--device` 指定适配器；`06_multi_hand` 默认扫描所有适配器，指定设备后仅使用该适配器。
 
-`10_switch_baud_rate` 默认且仅支持 CAN-FD；`11_connect_hands` 兼容原来的 `[ethcat|canfd|rs485] [device]` 用法。`--help` 不连接硬件。修改源码后需重新编译，已有预编译包不会自动更新。
+`10_switch_baud_rate` 默认且仅支持 CAN-FD；`11_connect_hands` 兼容原来的 `[ethercat|canfd|rs485] [device]` 用法。`--help` 不连接硬件。修改源码后需重新编译，已有预编译包不会自动更新。
 
 ### Qt 触觉显示
 
@@ -292,7 +292,7 @@ Windows 测试所需的 Qt DLL 与离屏插件也会自动复制。
 构建后，可向 `11_connect_hands` 传入通信类型和可选设备名：
 
 ```bash
-./build/examples/11_connect_hands ethcat auto
+./build/examples/11_connect_hands ethercat auto
 ./build/examples/11_connect_hands canfd /dev/ttyACM0:0
 ./build/examples/11_connect_hands rs485 /dev/ttyUSB0
 ```

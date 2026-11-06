@@ -233,8 +233,6 @@ const char* ToString(ProductType type) {
   switch (type) {
     case ProductType::GHand5:
       return "GHand5";
-    case ProductType::AUTO:
-      return "AUTO";
     case ProductType::GHandLite1:
       return "GHandLite1";
     default:

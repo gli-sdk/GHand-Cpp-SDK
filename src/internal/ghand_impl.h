@@ -118,7 +118,6 @@ class GHandImpl {
   std::unique_ptr<GHandCallbackManager> callback_manager_;
 
   CommType comm_type_;
-  ProductType product_type_;
   std::string device_name_;
   DeviceInfo device_info_;
   ProductConfig config_;

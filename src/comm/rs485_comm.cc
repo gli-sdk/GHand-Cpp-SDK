@@ -324,10 +324,7 @@ bool RS485Comm::ProbeSlave(int sid, int attempt,
       WaitInputResult(sid, 0x1026)) {
     return true;
   }
-  // Without a product profile the GHand 5 handshake has to be tried first,
-  // because a GHand 5 may not answer register reads before it is connected. If
-  // the handshake does not complete, the bus may still carry a Lite 1 hand.
-  return config_.product_type == ProductType::AUTO && ProbeLite1Slave(sid);
+  return false;
 }
 
 void RS485Comm::CloseContext() {
@@ -472,9 +469,7 @@ DeviceInfo RS485Comm::GetDeviceInfo(uint16_t slave) {
     return ParsePackedFirmwareVersion(
         static_cast<uint16_t>((bytes[0] << 8) | bytes[1]));
   };
-  const bool lite1 = config_.product_type == ProductType::GHandLite1 ||
-                     (config_.product_type == ProductType::AUTO &&
-                      info.device_name == "GHand Lite 1");
+  const bool lite1 = config_.product_type == ProductType::GHandLite1;
   if (lite1) {
     info.software_version = version(0x1019);
     info.tactile_sensor_version = version(0x101B);
@@ -530,7 +525,7 @@ bool RS485Comm::MoveJoints(uint16_t slave,
     return false;
   hand_modes_[slave] = mode;
   for (const auto& joint : joints) {
-    if (!config_.joint_control_registers.count(joint.id)) continue;
+    if (!config_.joint_limits.count(joint.id)) continue;
     joint_modes_[slave][joint.id] =
         static_cast<HandControlMode>(joint.control_mode);
   }
@@ -565,10 +560,13 @@ bool RS485Comm::Stop(uint16_t slave) {
   if (WriteRegister(slave, config_.mode_register,
                     0x0100 | static_cast<uint8_t>(hand_modes_[slave])) != 1)
     return false;
-  for (const auto& entry : config_.joint_control_registers) {
+  for (JointId id : config_.valid_joints) {
+    if (!config_.joint_limits.count(id)) continue;
+    uint16_t address = 0;
+    if (!GetJointControlAddress(config_, id, &address)) return false;
     uint16_t value =
-        0x0200 | static_cast<uint8_t>(joint_modes_[slave][entry.first]);
-    if (WriteRegister(slave, entry.second, value) != 1) return false;
+        0x0200 | static_cast<uint8_t>(joint_modes_[slave][id]);
+    if (WriteRegister(slave, address, value) != 1) return false;
   }
   return true;
 }
@@ -746,20 +744,20 @@ HandData RS485Comm::GetHandInfo(uint16_t slave, bool* ok) {
   if (ok) *ok = false;
   if (!IsConnected()) return HandData{};
 
-  const bool lite1 = config_.product_type == ProductType::GHandLite1;
-  const int register_count = lite1 ? 11 : 14;
+  if (config_.joint_command_format == JointCommandFormat::UNSPECIFIED) return HandData{};
+  const int register_count = static_cast<int>(
+      HandFeedbackBytes(config_.hand_feedback_format) / 2);
 
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
   uint16_t regs[14] = {0};
-  if (ReadInputRegisters(slave, 0x1051, register_count, regs) !=
+  if (ReadInputRegisters(slave, kHandFeedbackRegister, register_count, regs) !=
       register_count) {
     GHAND_LOG_ERROR("Failed to read hand info registers");
     return HandData{};
   }
   if (ok) *ok = true;
-  return lite1 ? ParseHandInfoLite1(regs, register_count)
-               : ParseHandInfo(regs, 14);
+  return ParseHandInfo(regs, register_count, config_.hand_feedback_format);
 }
 
 std::map<TactileSensorId, TactileData> RS485Comm::GetTactileData(

@@ -171,7 +171,7 @@ class GHAND_API GHand {
 class GHAND_API Master {
  public:
   static std::unique_ptr<Master> Create(
-      ProductType product_type = ProductType::AUTO,
+      ProductType product_type = ProductType::GHand5,
       CommType comm_type = CommType::ETHERCAT);
   ~Master();
 

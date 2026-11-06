@@ -63,28 +63,47 @@ std::vector<uint8_t> RegistersToBytes(const std::vector<uint16_t>& registers) {
   return bytes;
 }
 
+size_t JointCommandBytes(JointCommandFormat format) {
+  switch (format) {
+    case JointCommandFormat::WITH_GAINS:
+      return 12;
+    case JointCommandFormat::BASIC:
+      return 8;
+    default:
+      return 0;
+  }
+}
+
+size_t HandFeedbackBytes(const HandFeedbackFormat& format) {
+  return 2 + format.warning_bytes + format.fault_bytes +
+         format.critical_bytes + 2;
+}
+
+bool GetJointControlAddress(const ProductConfig& config, JointId joint,
+                            uint16_t* address) {
+  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED || !address)
+    return false;
+  uint16_t next = static_cast<uint16_t>(config.mode_register + 1);
+  for (JointId id : config.valid_joints) {
+    if (!config.joint_limits.count(id)) continue;
+    if (id == joint) {
+      *address = next;
+      return true;
+    }
+    next += static_cast<uint16_t>(
+        JointCommandBytes(config.joint_command_format) / 2);
+  }
+  return false;
+}
+
 bool GetJointInputSpan(const ProductConfig& config, uint16_t* start_addr,
                        int* count) {
-  if (start_addr == nullptr || count == nullptr ||
-      config.valid_joints.empty() || config.joint_input_registers.empty()) {
+  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED ||
+      !start_addr || !count || config.valid_joints.empty())
     return false;
-  }
-
-  bool found = false;
-  uint16_t start = 0xFFFF;
-  uint16_t end = 0;
-  for (JointId joint_id : config.valid_joints) {
-    auto it = config.joint_input_registers.find(joint_id);
-    if (it == config.joint_input_registers.end()) continue;
-    if (it->second < start) start = it->second;
-    uint16_t joint_end = static_cast<uint16_t>(it->second + 4);
-    if (joint_end > end) end = joint_end;
-    found = true;
-  }
-
-  if (!found) return false;
-  *start_addr = start;
-  *count = static_cast<int>(end - start + 1);
+  *start_addr = static_cast<uint16_t>(
+      kHandFeedbackRegister + HandFeedbackBytes(config.hand_feedback_format) / 2);
+  *count = static_cast<int>(config.valid_joints.size() * 5);
   return true;
 }
 
@@ -133,34 +152,20 @@ uint8_t ParseHandType(const uint8_t* raw_bytes, size_t len) {
   return raw_bytes[1];
 }
 
-HandData ParseHandInfo(const uint16_t* raw, size_t count) {
-  HandData hs;
-  if (count < 14) return hs;
+HandData ParseHandInfo(const uint16_t* raw, size_t count,
+                      const HandFeedbackFormat& format) {
+  HandData hs{};
+  if (!raw || count < HandFeedbackBytes(format) / 2) return hs;
   hs.joints_state = static_cast<HandControlState>(raw[0]);
-  for (size_t i = 0; i < 6; ++i) {
-    hs.error_warn[i] = static_cast<uint8_t>(raw[1 + i / 2] >> ((i % 2) * 8));
-    hs.error_critical[i] =
-        static_cast<uint8_t>(raw[10 + i / 2] >> ((i % 2) * 8));
-  }
-  for (size_t i = 0; i < 12; ++i) {
-    hs.error_fault[i] = static_cast<uint8_t>(raw[4 + i / 2] >> ((i % 2) * 8));
-  }
-  hs.temperature = static_cast<int16_t>(raw[13]);
-  return hs;
-}
-
-HandData ParseHandInfoLite1(const uint16_t* raw, size_t count) {
-  HandData hs;
-  if (count < 11) return hs;
-  hs.joints_state = (raw[0] & 0xFF) == 0 ? HandControlState::DISABLED
-                                         : HandControlState::ENABLED;
-  for (size_t i = 0; i < 6; ++i) {
-    hs.error_warn[i] = static_cast<uint8_t>(raw[1 + i / 2] >> ((i % 2) * 8));
-    hs.error_fault[i] = static_cast<uint8_t>(raw[4 + i / 2] >> ((i % 2) * 8));
-    hs.error_critical[i] =
-        static_cast<uint8_t>(raw[7 + i / 2] >> ((i % 2) * 8));
-  }
-  hs.temperature = static_cast<int16_t>(raw[10]);
+  size_t offset = 2;
+  auto copy_errors = [&](uint8_t* out, size_t bytes) {
+    for (size_t i = 0; i < bytes; ++i, ++offset)
+      out[i] = static_cast<uint8_t>(raw[offset / 2] >> ((offset % 2) * 8));
+  };
+  copy_errors(hs.error_warn.data(), format.warning_bytes);
+  copy_errors(hs.error_fault.data(), format.fault_bytes);
+  copy_errors(hs.error_critical.data(), format.critical_bytes);
+  hs.temperature = static_cast<int16_t>(raw[offset / 2]);
   return hs;
 }
 
@@ -204,14 +209,15 @@ std::vector<JointData> ParseJoints(const uint16_t* raw, size_t count,
                                    uint16_t start_addr) {
   std::vector<JointData> joints;
   joints.reserve(config.valid_joints.size());
-
-  for (JointId joint_id : config.valid_joints) {
-    auto it = config.joint_input_registers.find(joint_id);
-    if (it == config.joint_input_registers.end()) continue;
-    if (it->second < start_addr) continue;
-    size_t offset = static_cast<size_t>(it->second - start_addr);
+  uint16_t base = 0;
+  int span = 0;
+  if (!GetJointInputSpan(config, &base, &span)) return joints;
+  for (size_t i = 0; i < config.valid_joints.size(); ++i) {
+    const size_t address = base + i * 5;
+    if (address < start_addr) continue;
+    size_t offset = address - start_addr;
     if (offset + 4 >= count) continue;
-    joints.push_back(ParseJointData(raw + offset, joint_id));
+    joints.push_back(ParseJointData(raw + offset, config.valid_joints[i]));
   }
   return joints;
 }
@@ -250,52 +256,48 @@ std::vector<float> ParseTactileDistributed(const uint8_t* data_bytes,
   return forces;
 }
 
-std::vector<uint16_t> EncodeJointCommand(const JointCommand& joint) {
+std::vector<uint16_t> EncodeJointCommand(const JointCommand& joint,
+                                       const ProductConfig& config) {
+  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return {};
   int16_t angle_raw = EncodeJointAngle(joint);
-  const uint8_t joint_mode = static_cast<uint8_t>(joint.control_mode) |
-                             (static_cast<uint8_t>(joint.loop_type) << 4);
+  const uint8_t joint_mode =
+      static_cast<uint8_t>(joint.control_mode) |
+      (config.supports_loop_type ? static_cast<uint8_t>(joint.loop_type) << 4 : 0);
   const uint16_t mode_stop =
       (static_cast<uint16_t>(joint.control_state) << 8) | joint_mode;
-  return {
+  std::vector<uint16_t> words = {
       mode_stop,
       static_cast<uint16_t>(angle_raw),
       static_cast<uint16_t>(static_cast<int16_t>(joint.velocity)),
       static_cast<uint16_t>(static_cast<int16_t>(joint.current)),
-      static_cast<uint16_t>(joint.kp),
-      static_cast<uint16_t>(joint.kd),
   };
+  if (config.joint_command_format == JointCommandFormat::WITH_GAINS) {
+    words.push_back(static_cast<uint16_t>(joint.kp));
+    words.push_back(static_cast<uint16_t>(joint.kd));
+  }
+  return words;
 }
 
 std::vector<uint16_t> EncodeHandCommand(
     const std::vector<JointCommand>& joints, HandControlMode mode,
     const ProductConfig& config,
     const std::map<JointId, HandControlMode>& modes) {
+  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return {};
   std::map<JointId, JointCommand> commands;
   for (const auto& joint : joints) commands[joint.id] = joint;
   std::vector<uint16_t> registers(1, 0x0100 | static_cast<uint8_t>(mode));
-  std::map<uint16_t, JointId> addresses;
-  for (const auto& entry : config.joint_control_registers)
-    addresses[entry.second] = entry.first;
-  for (const auto& entry : addresses) {
-    auto previous = modes.find(entry.second);
+  for (JointId id : config.valid_joints) {
+    if (!config.joint_limits.count(id)) continue;
+    auto previous = modes.find(id);
     HandControlMode default_mode =
         previous == modes.end() ? HandControlMode::POSITION : previous->second;
     JointCommand joint;
-    joint.id = entry.second;
+    joint.id = id;
     joint.control_mode = static_cast<JointControlMode>(default_mode);
     joint.control_state = JointControlState::STOPPED;
-    auto command = commands.find(entry.second);
+    auto command = commands.find(id);
     if (command != commands.end()) joint = command->second;
-    auto encoded = EncodeJointCommand(joint);
-    if (config.product_type == ProductType::GHandLite1)
-      encoded[0] &= 0xFF0F;  // Lite1 reserves the loop-type bits.
-    const size_t register_count =
-        static_cast<size_t>(config.joint_control_register_count > 0
-                                ? config.joint_control_register_count
-                                : static_cast<int>(encoded.size()));
-    if (encoded.size() > register_count) encoded.resize(register_count);
-    size_t offset = entry.first - config.mode_register;
-    registers.resize(offset);
+    auto encoded = EncodeJointCommand(joint, config);
     registers.insert(registers.end(), encoded.begin(), encoded.end());
   }
   return registers;
@@ -304,7 +306,7 @@ std::vector<uint16_t> EncodeHandCommand(
 std::vector<uint8_t> EncodeEthercatCommand(
     const ProductConfig& config, HandControlMode mode, bool enabled,
     const std::map<JointId, JointCommand>& commands) {
-  const bool lite1 = config.product_type == ProductType::GHandLite1;
+  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return {};
   std::vector<uint8_t> bytes = {static_cast<uint8_t>(mode),
                                 static_cast<uint8_t>(enabled)};
   for (JointId id : config.valid_joints) {
@@ -313,21 +315,10 @@ std::vector<uint8_t> EncodeEthercatCommand(
     joint.control_state = JointControlState::DISABLED;
     auto it = commands.find(id);
     if (it != commands.end()) joint = it->second;
-    auto encoded = EncodeJointCommand(joint);
-    if (config.product_type == ProductType::GHandLite1)
-      encoded[0] &= 0xFF0F;  // Lite1 reserves the loop-type bits.
-    bytes.push_back(static_cast<uint8_t>(encoded[0]));
-    bytes.push_back(static_cast<uint8_t>(encoded[0] >> 8));
-    if (lite1) {
-      for (size_t i = 1; i <= 3; ++i) {
-        bytes.push_back(static_cast<uint8_t>(encoded[i]));
-        bytes.push_back(static_cast<uint8_t>(encoded[i] >> 8));
-      }
-    } else {
-      for (size_t i = 1; i < encoded.size(); ++i) {
-        bytes.push_back(static_cast<uint8_t>(encoded[i]));
-        bytes.push_back(static_cast<uint8_t>(encoded[i] >> 8));
-      }
+    auto encoded = EncodeJointCommand(joint, config);
+    for (uint16_t word : encoded) {
+      bytes.push_back(static_cast<uint8_t>(word));
+      bytes.push_back(static_cast<uint8_t>(word >> 8));
     }
   }
   return bytes;

@@ -570,9 +570,7 @@ DeviceInfo CANFDComm::GetDeviceInfo(uint16_t slave) {
     return ParsePackedFirmwareVersion(
         static_cast<uint16_t>((bytes[0] << 8) | bytes[1]));
   };
-  const bool lite1 = config_.product_type == ProductType::GHandLite1 ||
-                     (config_.product_type == ProductType::AUTO &&
-                      info.device_name == "GHand Lite 1");
+  const bool lite1 = config_.product_type == ProductType::GHandLite1;
   if (lite1) {
     info.software_version = version(0x1019);
     info.tactile_sensor_version = version(0x101B);
@@ -622,7 +620,7 @@ bool CANFDComm::MoveJoints(uint16_t slave,
     return false;
   hand_modes_[slave] = mode;
   for (const auto& joint : joints) {
-    if (!config_.joint_control_registers.count(joint.id)) continue;
+    if (!config_.joint_limits.count(joint.id)) continue;
     joint_modes_[slave][joint.id] =
         static_cast<HandControlMode>(joint.control_mode);
   }
@@ -643,10 +641,13 @@ bool CANFDComm::Stop(uint16_t slave) {
   if (!WriteSingleRegister(slave, config_.mode_register,
                            0x0100 | static_cast<uint8_t>(hand_modes_[slave])))
     return false;
-  for (const auto& entry : config_.joint_control_registers) {
+  for (JointId id : config_.valid_joints) {
+    if (!config_.joint_limits.count(id)) continue;
+    uint16_t address = 0;
+    if (!GetJointControlAddress(config_, id, &address)) return false;
     uint16_t value =
-        0x0200 | static_cast<uint8_t>(joint_modes_[slave][entry.first]);
-    if (!WriteSingleRegister(slave, entry.second, value)) return false;
+        0x0200 | static_cast<uint8_t>(joint_modes_[slave][id]);
+    if (!WriteSingleRegister(slave, address, value)) return false;
   }
   return true;
 }
@@ -800,10 +801,11 @@ HandData CANFDComm::GetHandInfo(uint16_t slave, bool* ok) {
   if (ok) *ok = false;
   if (!IsConnected()) return HandData{};
 
-  const bool lite1 = config_.product_type == ProductType::GHandLite1;
-  const int register_count = lite1 ? 11 : 14;
+  if (config_.joint_command_format == JointCommandFormat::UNSPECIFIED) return HandData{};
+  const int register_count = static_cast<int>(
+      HandFeedbackBytes(config_.hand_feedback_format) / 2);
   std::vector<uint8_t> bytes;
-  if (!ReadInputBytes(slave, 0x1051, register_count, &bytes)) {
+  if (!ReadInputBytes(slave, kHandFeedbackRegister, register_count, &bytes)) {
     GHAND_LOG_ERROR("Failed to read hand info over CANFD");
     return HandData{};
   }
@@ -812,8 +814,7 @@ HandData CANFDComm::GetHandInfo(uint16_t slave, bool* ok) {
     regs.push_back(static_cast<uint16_t>((bytes[i] << 8) | bytes[i + 1]));
   }
   if (ok) *ok = true;
-  return lite1 ? ParseHandInfoLite1(regs.data(), regs.size())
-               : ParseHandInfo(regs.data(), regs.size());
+  return ParseHandInfo(regs.data(), regs.size(), config_.hand_feedback_format);
 }
 
 std::map<TactileSensorId, TactileData> CANFDComm::GetTactileData(

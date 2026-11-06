@@ -33,24 +33,24 @@ std::string ProductTypeToFileName(ProductType type) {
       return "ghand5.json";
     case ProductType::GHandLite1:
       return "ghandlite1.json";
-    case ProductType::AUTO:
-      return "";  // AUTO mode defers config loading
     default:
       return "";
   }
 }
 
-ProductType ProductTypeFromFilePath(const std::string& path) {
+bool ProductTypeFromFilePath(const std::string& path, ProductType* product) {
   std::string lower = path;
   std::transform(lower.begin(), lower.end(), lower.begin(),
                  [](unsigned char c) { return std::tolower(c); });
   if (lower.find("ghandlite1") != std::string::npos) {
-    return ProductType::GHandLite1;
+    *product = ProductType::GHandLite1;
+    return true;
   }
   if (lower.find("ghand5") != std::string::npos) {
-    return ProductType::GHand5;
+    *product = ProductType::GHand5;
+    return true;
   }
-  return ProductType::AUTO;
+  return false;
 }
 
 std::string StripComments(const std::string& content) {
@@ -259,81 +259,6 @@ std::vector<std::string> JsonStringArray(const nlohmann::json& j,
   return values;
 }
 
-// Build controllable joint register address mapping from config.
-// Only joints in joint_limits (active joints) are assigned control register
-// addresses. Addresses are allocated sequentially in the order joints appear
-// in valid_joints, starting from base_address with stride between each.
-std::map<JointId, uint16_t> BuildControllableJointAddresses(
-    const std::vector<JointId>& valid_joints,
-    const std::map<JointId, std::pair<float, float>>& joint_limits,
-    uint16_t base_address = 0x0261, uint16_t stride = 6) {
-  std::map<JointId, uint16_t> controllable_map;
-  uint16_t address_offset = 0;
-
-  for (const auto& joint_id : valid_joints) {
-    if (joint_limits.find(joint_id) != joint_limits.end()) {
-      controllable_map[joint_id] = base_address + address_offset;
-      address_offset += stride;
-    }
-  }
-
-  return controllable_map;
-}
-
-void ApplyGHand5ModbusProfile(ProductConfig* config) {
-  config->joint_input_registers.clear();
-  for (int id = 0; id < static_cast<int>(JointId::NUM_JOINTS); ++id) {
-    config->joint_input_registers[static_cast<JointId>(id)] =
-        static_cast<uint16_t>(0x105F + id * 5);
-  }
-
-  // Dynamically generate control registers based on joint_limits
-  config->joint_control_registers = BuildControllableJointAddresses(
-      config->valid_joints, config->joint_limits, 0x0261, 6);
-  config->joint_control_register_count = 6;
-
-  config->mode_register = 0x0260;
-  config->stop_register = 0x0260;
-  config->tactile_control_register = 0x0020;
-}
-
-void ApplyGHandLite1ModbusProfile(ProductConfig* config) {
-  config->joint_input_registers.clear();
-  config->joint_input_registers[JointId::THUMB_MCP] = 0x105C;
-  config->joint_input_registers[JointId::THUMB_TMC_FE] = 0x1061;
-  config->joint_input_registers[JointId::THUMB_TMC_AA] = 0x1066;
-  config->joint_input_registers[JointId::FF_PIP] = 0x106B;
-  config->joint_input_registers[JointId::FF_MCP] = 0x1070;
-  config->joint_input_registers[JointId::MF_PIP] = 0x1075;
-  config->joint_input_registers[JointId::MF_MCP] = 0x107A;
-  config->joint_input_registers[JointId::RF_PIP] = 0x107F;
-  config->joint_input_registers[JointId::RF_MCP] = 0x1084;
-  config->joint_input_registers[JointId::LF_PIP] = 0x1089;
-  config->joint_input_registers[JointId::LF_MCP] = 0x108E;
-
-  config->joint_control_registers = BuildControllableJointAddresses(
-      config->valid_joints, config->joint_limits, 0x0261, 4);
-  config->joint_control_register_count = 4;
-
-  config->mode_register = 0x0260;
-  config->stop_register = 0x0260;
-  config->tactile_control_register = 0x0020;
-}
-
-void ApplyProtocolDefaults(ProductType product, ProductConfig* config) {
-  if (config == nullptr) return;
-  config->product_type = product;
-  switch (product) {
-    case ProductType::GHandLite1:
-      ApplyGHandLite1ModbusProfile(config);
-      break;
-    case ProductType::GHand5:
-    default:
-      ApplyGHand5ModbusProfile(config);
-      break;
-  }
-}
-
 void LoadJointConfig(const nlohmann::json& j, ProductConfig* config) {
   if (!j.contains("joints") || !j["joints"].is_array()) return;
 
@@ -371,6 +296,24 @@ void LoadTactileConfig(const nlohmann::json& j, ProductConfig* config) {
   }
 }
 
+void ApplyProductDefaults(ProductType product, ProductConfig* config) {
+  config->product_type = product;
+  switch (product) {
+    case ProductType::GHand5:
+      config->joint_command_format = JointCommandFormat::WITH_GAINS;
+      config->hand_feedback_format = {6, 12, 6};
+      config->supports_mit = true;
+      config->supports_loop_type = true;
+      break;
+    case ProductType::GHandLite1:
+      config->joint_command_format = JointCommandFormat::BASIC;
+      config->hand_feedback_format = {6, 6, 6};
+      break;
+    default:
+      break;
+  }
+}
+
 ProductConfig ParseProductConfigJson(const nlohmann::json& j,
                                      ProductType product) {
   ProductConfig config;
@@ -378,7 +321,7 @@ ProductConfig ParseProductConfigJson(const nlohmann::json& j,
   config.name = JsonStringOrEmpty(j, "name");
   config.aliases = JsonStringArray(j, "aliases");
   LoadJointConfig(j, &config);
-  ApplyProtocolDefaults(product, &config);
+  ApplyProductDefaults(product, &config);
   config.has_tactile = JsonBoolOrFalse(j, "has_tactile");
   LoadTactileConfig(j, &config);
   return config;
@@ -392,6 +335,9 @@ bool ValidateProductConfig(const ProductConfig& config,
     valid = false;
   };
 
+  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) {
+    fail("unknown product type");
+  }
   if (config.name.empty()) {
     fail("missing name");
   }
@@ -490,7 +436,9 @@ bool TryLoadMatchingConfig(const std::string& file_path,
     }
   }
   if (!matched) return false;
-  *config = ParseProductConfigJson(j, ProductTypeFromFilePath(file_path));
+  ProductType product;
+  if (!ProductTypeFromFilePath(file_path, &product)) return false;
+  *config = ParseProductConfigJson(j, product);
   return true;
 }
 
@@ -559,7 +507,7 @@ ProductConfig FindConfigByName(const std::string& device_name) {
       if (!ValidateProductConfig(config, file_path)) {
         continue;
       }
-      GHAND_LOG_INFO("Auto-detected product config: " << config.name << " from "
+      GHAND_LOG_INFO("Matched product config: " << config.name << " from "
                                                       << file_path);
       return config;
     }

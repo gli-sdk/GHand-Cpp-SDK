@@ -174,8 +174,7 @@ class EtherCATComm : public IComm {
                           std::vector<JointData>* parsed_joints,
                           HandData* parsed_temperature) const;
   std::map<TactileSensorId, TactileData> ParseTactileData(
-      const uint8_t* data, size_t size, size_t* offset,
-      bool compat_thumb = false) const;
+      const uint8_t* data, size_t size, size_t* offset) const;
   void ParseAndNotify(const uint8_t* data, size_t size, uint16_t slave);
 };
 

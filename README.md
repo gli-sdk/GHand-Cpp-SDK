@@ -18,7 +18,7 @@ C++ SDK for GHand dexterous hands, supporting EtherCAT, CANFD, and RS485 communi
 - Optional Qt 6 tactile display with whole-hand view, finger maps and 60-second XYZ force plots
 - Real-time data callbacks for joint states and tactile data
 - Left and right hand device support
-- Automatic product detection via device name matching
+- Explicit GHand5 / GHandLite1 selection with device name verification
 - Same-product left and right hands sharing a bus with independent control and feedback
 - Windows DLL and Linux shared-library builds
 
@@ -253,9 +253,9 @@ All examples accept these options. With no arguments, they use `GHand5 + ETHERCA
 ./01_basic_connection --help
 ```
 
-`--product` accepts `ghand5`, `ghandlite1`, or `auto`; `--comm` accepts `ethercat` (or `ethcat`), `canfd`, or `rs485`. Available features still depend on the product and transport. `--device` selects an adapter; `06_multi_hand` scans all adapters by default and uses only the selected adapter when specified.
+`--product` accepts `ghand5` or `ghandlite1`; `--comm` accepts `ethercat`, `canfd`, or `rs485`. Available features still depend on the product and transport. `--device` selects an adapter; `06_multi_hand` scans all adapters by default and uses only the selected adapter when specified.
 
-`10_switch_baud_rate` defaults to and only supports CAN-FD. `11_connect_hands` also retains its original `[ethcat|canfd|rs485] [device]` syntax. `--help` does not connect to hardware. Rebuild after changing the source; existing prebuilt bundles are not updated automatically.
+`10_switch_baud_rate` defaults to and only supports CAN-FD. `11_connect_hands` also retains its original `[ethercat|canfd|rs485] [device]` syntax. `--help` does not connect to hardware. Rebuild after changing the source; existing prebuilt bundles are not updated automatically.
 
 ### Qt tactile display
 
@@ -309,7 +309,7 @@ Action demos, including `preset_gesture`, `gesture_dance` and `clap_pose`, are i
 After building, run `11_connect_hands` with a transport and optional device:
 
 ```bash
-./build/examples/11_connect_hands ethcat auto
+./build/examples/11_connect_hands ethercat auto
 ./build/examples/11_connect_hands canfd /dev/ttyACM0:0
 ./build/examples/11_connect_hands rs485 /dev/ttyUSB0
 ```
