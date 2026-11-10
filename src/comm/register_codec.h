@@ -1,18 +1,18 @@
 // SPDX-FileCopyrightText: 2025-2026 GLITech
 // SPDX-License-Identifier: GPL-3.0-only
 
-#ifndef SRC_COMM_MODBUS_CODEC_H_
-#define SRC_COMM_MODBUS_CODEC_H_
+#ifndef SRC_COMM_REGISTER_CODEC_H_
+#define SRC_COMM_REGISTER_CODEC_H_
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "ghand/types.h"
+#include "device_data.h"
 #include "product_config.h"
 
 namespace ghand {
@@ -26,11 +26,6 @@ size_t HandFeedbackBytes(const HandFeedbackFormat& format);
 // Derive an active joint's address in product configuration order.
 bool GetJointControlAddress(const ProductConfig& config, JointId joint,
                             uint16_t* address);
-
-// Poll an input mailbox; a repeated terminal value is accepted after 300 ms.
-bool WaitCommandMailbox(const std::function<bool(uint16_t*)>& read,
-                        int baseline = -1, int timeout_ms = 2000);
-bool WaitConnectionState(const std::function<bool(uint16_t*)>& read);
 
 // Convert a list of big-endian uint16 registers to bytes.
 std::vector<uint8_t> RegistersToBytes(const std::vector<uint16_t>& registers);
@@ -95,16 +90,16 @@ std::vector<uint16_t> EncodeJointCommand(const JointCommand& joint,
 
 // Complete Modbus hand frame, including stopped entries for omitted joints.
 std::vector<uint16_t> EncodeHandCommand(
-    const std::vector<JointCommand>& joints, HandControlMode mode,
-    const ProductConfig& config,
+    const DeviceCommand& command, const ProductConfig& config,
     const std::map<JointId, HandControlMode>& modes);
 
-// EtherCAT RPDO: hand mode/enable followed by product-specific joint commands.
-std::vector<uint8_t> EncodeEthercatCommand(
-    const ProductConfig& config, HandControlMode mode, bool enabled,
-    const std::map<JointId, JointCommand>& commands);
+// Decode one complete hand, joint, tactile status or tactile region block.
+// Failed/short blocks leave feedback unchanged; unrelated blocks are preserved.
+bool DecodeFeedbackRegisters(const ProductConfig& config, uint16_t address,
+                             const uint16_t* raw, size_t count,
+                             DeviceFeedback* feedback);
 
 }  // namespace internal
 }  // namespace ghand
 
-#endif  // SRC_COMM_MODBUS_CODEC_H_
+#endif  // SRC_COMM_REGISTER_CODEC_H_

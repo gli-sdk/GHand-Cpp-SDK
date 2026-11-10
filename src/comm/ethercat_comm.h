@@ -18,9 +18,32 @@
 #include "file_lock.h"
 #include "icomm.h"
 #include "product_config.h"
+#include "register_codec.h"
 
 namespace ghand {
 namespace internal {
+
+// EtherCAT RPDO uses its own little-endian layout and omitted-joint policy.
+inline std::vector<uint8_t> EncodeEthercatCommand(
+    const ProductConfig& config, HandControlMode mode, bool enabled,
+    const std::map<JointId, JointCommand>& commands) {
+  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return {};
+  std::vector<uint8_t> bytes = {static_cast<uint8_t>(mode),
+                                static_cast<uint8_t>(enabled)};
+  for (JointId id : config.valid_joints) {
+    if (!config.joint_limits.count(id)) continue;
+    JointCommand joint;
+    joint.control_state = JointControlState::DISABLED;
+    auto it = commands.find(id);
+    if (it != commands.end()) joint = it->second;
+    auto encoded = EncodeJointCommand(joint, config);
+    for (uint16_t word : encoded) {
+      bytes.push_back(static_cast<uint8_t>(word));
+      bytes.push_back(static_cast<uint8_t>(word >> 8));
+    }
+  }
+  return bytes;
+}
 
 constexpr size_t kFirmwareBufferSize = 8 * 1024 * 1024;
 

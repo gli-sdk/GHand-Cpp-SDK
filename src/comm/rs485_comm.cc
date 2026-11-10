@@ -66,7 +66,7 @@ inline int modbus_write_registers(modbus_t*, int, int, const uint16_t*) {
 
 #include "ghand/logging.h"
 #include "logging_macros.h"
-#include "modbus_codec.h"
+#include "register_codec.h"
 
 namespace ghand {
 namespace internal {
@@ -518,7 +518,10 @@ bool RS485Comm::MoveJoints(uint16_t slave,
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
-  auto data = EncodeHandCommand(joints, mode, config_, joint_modes_[slave]);
+  DeviceCommand command;
+  command.mode = mode;
+  command.joints = joints;
+  auto data = EncodeHandCommand(command, config_, joint_modes_[slave]);
   if (WriteRegisters(slave, config_.mode_register,
                      static_cast<int>(data.size()),
                      data.data()) != static_cast<int>(data.size()))
@@ -737,7 +740,10 @@ std::vector<JointData> RS485Comm::GetJoints(uint16_t slave) {
     return {};
   }
 
-  return ParseJoints(regs.data(), regs.size(), config_, start_addr);
+  DeviceFeedback feedback;
+  if (!DecodeFeedbackRegisters(config_, start_addr, regs.data(), regs.size(),
+                               &feedback)) return {};
+  return feedback.joints;
 }
 
 HandData RS485Comm::GetHandInfo(uint16_t slave, bool* ok) {
@@ -756,8 +762,11 @@ HandData RS485Comm::GetHandInfo(uint16_t slave, bool* ok) {
     GHAND_LOG_ERROR("Failed to read hand info registers");
     return HandData{};
   }
-  if (ok) *ok = true;
-  return ParseHandInfo(regs, register_count, config_.hand_feedback_format);
+  DeviceFeedback feedback;
+  const bool valid = DecodeFeedbackRegisters(
+      config_, kHandFeedbackRegister, regs, register_count, &feedback);
+  if (ok) *ok = valid;
+  return feedback.hand;
 }
 
 std::map<TactileSensorId, TactileData> RS485Comm::GetTactileData(
@@ -773,32 +782,22 @@ std::map<TactileSensorId, TactileData> RS485Comm::GetTactileData(
     return data;
   }
 
-  std::pair<uint8_t, uint8_t> tactile_err = ParseTactileStateError(regs[0]);
+  DeviceFeedback feedback;
+  if (!DecodeFeedbackRegisters(config_, 0x111A, regs, 16, &feedback)) return data;
 
   int current_addr = 0x111A + 16;
   for (size_t i = 0; i < config_.tactile_regions.size(); ++i) {
     const auto& region = config_.tactile_regions[i];
-    int idx = static_cast<int>(i);
-
-    TactileData rt;
-    rt.state = (tactile_err.first & (1 << idx)) != 0;
-    rt.resultant_force = ParseTactileResultant(regs, idx);
-
     int dist_regs = (region.sensor_count * 3 + 1) / 2;
     std::vector<uint16_t> dist_data(dist_regs);
-    if (ReadInputRegisters(slave, current_addr, dist_regs, dist_data.data()) ==
-        dist_regs) {
-      std::vector<uint8_t> bytes = RegistersToBytes(dist_data);
-      // Byte arrays are stored low byte first within each Modbus register.
-      for (size_t j = 0; j + 1 < bytes.size(); j += 2)
-        std::swap(bytes[j], bytes[j + 1]);
-      rt.distributed_force = ParseTactileDistributed(bytes.data(), bytes.size(),
-                                                     region.sensor_count);
-    } else {
-      return std::map<TactileSensorId, TactileData>{};
-    }
+    if (ReadInputRegisters(slave, current_addr, dist_regs, dist_data.data()) !=
+        dist_regs) return {};
+    if (!DecodeFeedbackRegisters(config_, static_cast<uint16_t>(current_addr),
+                                 dist_data.data(), dist_data.size(), &feedback))
+      return data;
     current_addr += dist_regs;
-    data.emplace(static_cast<TactileSensorId>(i), std::move(rt));
+    data.emplace(static_cast<TactileSensorId>(i),
+                 std::move(feedback.tactile[static_cast<TactileSensorId>(i)]));
   }
 
   return data;
@@ -902,6 +901,7 @@ void RS485Comm::PollLoop() {
     if (IsConnected())
       for (const auto& hand : GetConnectedHands()) {
         uint16_t slave = hand.slave_index;
+        DeviceFeedback feedback;
         HandRuntimeState machine = HandRuntimeState::INITIALIZED;
         if (!GetHandStateMachine(slave, &machine)) continue;
         if (machine == HandRuntimeState::POWER_ON_SELF_TEST) {
@@ -915,17 +915,17 @@ void RS485Comm::PollLoop() {
           continue;
         }
         if (joints && !config_.valid_joints.empty()) {
-          auto data = GetJoints(slave);
-          if (!data.empty()) try {
-              joints(slave, data);
+          feedback.joints = GetJoints(slave);
+          if (!feedback.joints.empty()) try {
+              joints(slave, feedback.joints);
             } catch (...) {
             }
         }
         if (state) {
           bool valid = false;
-          auto data = GetHandInfo(slave, &valid);
+          feedback.hand = GetHandInfo(slave, &valid);
           if (valid) try {
-              state(slave, data, machine);
+              state(slave, feedback.hand, machine);
             } catch (...) {
             }
         }
@@ -935,9 +935,9 @@ void RS485Comm::PollLoop() {
           enabled = tactile_open_hands_[slave];
         }
         if (enabled && tactile) {
-          auto data = GetTactileData(slave);
-          if (data.size() == config_.tactile_regions.size()) try {
-              tactile(slave, data);
+          feedback.tactile = GetTactileData(slave);
+          if (feedback.tactile.size() == config_.tactile_regions.size()) try {
+              tactile(slave, feedback.tactile);
             } catch (...) {
             }
         }

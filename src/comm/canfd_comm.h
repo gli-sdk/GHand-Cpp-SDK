@@ -76,14 +76,6 @@ class CANFDComm : public IComm {
 
  private:
   friend struct ProtocolTestAccess;
-  // CANFD arbitration helpers (Python SDK compatible)
-  static uint32_t PackArbitration(int src_id, int dst_id, int ack,
-                                  int func_code, int start = 1, int end = 1,
-                                  int toggle = 0, int seg_num = 0);
-  static void UnpackArbitration(uint32_t can_id, int* src_id, int* dst_id,
-                                int* ack, int* func_code, int* start, int* end,
-                                int* toggle, int* seg_num);
-
   // Modbus-over-CANFD transport
   bool SendFrame(uint32_t can_id, const uint8_t* data, uint8_t len);
   bool RecvFrame(uint32_t* can_id, uint8_t* data, uint8_t* len, int timeout_ms);

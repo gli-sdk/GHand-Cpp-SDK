@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 GLITech
 // SPDX-License-Identifier: GPL-3.0-only
 
-#include "modbus_codec.h"
-
-#include <chrono>
-#include <thread>
+#include "register_codec.h"
 
 namespace ghand {
 namespace internal {
@@ -18,40 +15,6 @@ int16_t EncodeJointAngle(const JointCommand& joint) {
 }
 
 }  // namespace
-
-bool WaitCommandMailbox(const std::function<bool(uint16_t*)>& read,
-                        int baseline, int timeout_ms) {
-  auto start = std::chrono::steady_clock::now();
-  bool busy_seen = false;
-  while (std::chrono::steady_clock::now() - start <
-         std::chrono::milliseconds(timeout_ms)) {
-    uint16_t value = 0;
-    if (read(&value)) {
-      if (value == 0x0001) busy_seen = true;
-      bool terminal = value == 0x0100 || value == 0x0200 || value == 0x0300;
-      if (terminal && (busy_seen || value != baseline ||
-                       std::chrono::steady_clock::now() - start >=
-                           std::chrono::milliseconds(300))) {
-        return value == 0x0100;
-      }
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
-  return false;
-}
-
-bool WaitConnectionState(const std::function<bool(uint16_t*)>& read) {
-  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (std::chrono::steady_clock::now() < deadline) {
-    uint16_t value = 0;
-    if (read(&value)) {
-      if ((value & 0xFF) == 1) return true;
-      if ((value & 0xFF) == 3) return false;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  return false;
-}
 
 std::vector<uint8_t> RegistersToBytes(const std::vector<uint16_t>& registers) {
   std::vector<uint8_t> bytes;
@@ -279,13 +242,12 @@ std::vector<uint16_t> EncodeJointCommand(const JointCommand& joint,
 }
 
 std::vector<uint16_t> EncodeHandCommand(
-    const std::vector<JointCommand>& joints, HandControlMode mode,
-    const ProductConfig& config,
+    const DeviceCommand& command, const ProductConfig& config,
     const std::map<JointId, HandControlMode>& modes) {
   if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return {};
   std::map<JointId, JointCommand> commands;
-  for (const auto& joint : joints) commands[joint.id] = joint;
-  std::vector<uint16_t> registers(1, 0x0100 | static_cast<uint8_t>(mode));
+  for (const auto& joint : command.joints) commands[joint.id] = joint;
+  std::vector<uint16_t> registers(1, 0x0100 | static_cast<uint8_t>(command.mode));
   for (JointId id : config.valid_joints) {
     if (!config.joint_limits.count(id)) continue;
     auto previous = modes.find(id);
@@ -303,25 +265,56 @@ std::vector<uint16_t> EncodeHandCommand(
   return registers;
 }
 
-std::vector<uint8_t> EncodeEthercatCommand(
-    const ProductConfig& config, HandControlMode mode, bool enabled,
-    const std::map<JointId, JointCommand>& commands) {
-  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return {};
-  std::vector<uint8_t> bytes = {static_cast<uint8_t>(mode),
-                                static_cast<uint8_t>(enabled)};
-  for (JointId id : config.valid_joints) {
-    if (!config.joint_limits.count(id)) continue;
-    JointCommand joint;
-    joint.control_state = JointControlState::DISABLED;
-    auto it = commands.find(id);
-    if (it != commands.end()) joint = it->second;
-    auto encoded = EncodeJointCommand(joint, config);
-    for (uint16_t word : encoded) {
-      bytes.push_back(static_cast<uint8_t>(word));
-      bytes.push_back(static_cast<uint8_t>(word >> 8));
-    }
+bool DecodeFeedbackRegisters(const ProductConfig& config, uint16_t address,
+                             const uint16_t* raw, size_t count,
+                             DeviceFeedback* feedback) {
+  if (!raw || !feedback ||
+      config.joint_command_format == JointCommandFormat::UNSPECIFIED)
+    return false;
+  if (address == kHandFeedbackRegister) {
+    if (count < HandFeedbackBytes(config.hand_feedback_format) / 2) return false;
+    feedback->hand = ParseHandInfo(raw, count, config.hand_feedback_format);
+    return true;
   }
-  return bytes;
+  uint16_t joint_start = 0;
+  int joint_count = 0;
+  if (GetJointInputSpan(config, &joint_start, &joint_count) &&
+      address == joint_start) {
+    if (count < static_cast<size_t>(joint_count)) return false;
+    feedback->joints = ParseJoints(raw, count, config, address);
+    return true;
+  }
+  if (!config.has_tactile) return false;
+  if (address == 0x111A) {
+    if (count < 16) return false;
+    const auto status = ParseTactileStateError(raw[0]);
+    for (size_t i = 0; i < config.tactile_regions.size(); ++i) {
+      auto& region = feedback->tactile[static_cast<TactileSensorId>(i)];
+      region.state = (status.first & (1 << i)) != 0;
+      region.resultant_force = ParseTactileResultant(raw, static_cast<int>(i));
+    }
+    return true;
+  }
+  uint16_t region_start = 0x111A + 16;
+  for (size_t i = 0; i < config.tactile_regions.size(); ++i) {
+    const int points = config.tactile_regions[i].sensor_count;
+    const size_t registers = (points * 3 + 1) / 2;
+    if (address == region_start) {
+      if (count < registers) return false;
+      std::vector<uint8_t> bytes;
+      bytes.reserve(registers * 2);
+      // Tactile byte arrays are low-byte first inside each register.
+      for (size_t j = 0; j < registers; ++j) {
+        bytes.push_back(static_cast<uint8_t>(raw[j]));
+        bytes.push_back(static_cast<uint8_t>(raw[j] >> 8));
+      }
+      feedback->tactile[static_cast<TactileSensorId>(i)].distributed_force =
+          ParseTactileDistributed(bytes.data(), bytes.size(), points);
+      return true;
+    }
+    region_start += static_cast<uint16_t>(registers);
+  }
+  return false;
 }
 
 }  // namespace internal

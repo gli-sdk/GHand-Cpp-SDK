@@ -32,7 +32,7 @@
 
 #include "ghand/logging.h"
 #include "logging_macros.h"
-#include "modbus_codec.h"
+#include "register_codec.h"
 
 constexpr int kEcTimeoutMon = 500;
 constexpr int kSdoWriteSettleMs = 20;
