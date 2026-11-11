@@ -219,6 +219,27 @@ std::vector<float> ParseTactileDistributed(const uint8_t* data_bytes,
   return forces;
 }
 
+TactileData ParseTactileRegion(const uint16_t* summary, int region_index,
+                               const std::vector<uint16_t>& distribution,
+                               int sensor_count) {
+  TactileData tactile;
+  if (distribution.size() < static_cast<size_t>((sensor_count * 3 + 1) / 2))
+    return tactile;
+  tactile.state = (ParseTactileStateError(summary[0]).first &
+                    (1 << region_index)) != 0;
+  tactile.resultant_force = ParseTactileResultant(summary, region_index);
+  std::vector<uint8_t> bytes;
+  bytes.reserve(distribution.size() * 2);
+  // Tactile byte arrays are low-byte first inside each register.
+  for (uint16_t word : distribution) {
+    bytes.push_back(static_cast<uint8_t>(word));
+    bytes.push_back(static_cast<uint8_t>(word >> 8));
+  }
+  tactile.distributed_force =
+      ParseTactileDistributed(bytes.data(), bytes.size(), sensor_count);
+  return tactile;
+}
+
 std::vector<uint16_t> EncodeJointCommand(const JointCommand& joint,
                                        const ProductConfig& config) {
   if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return {};
@@ -242,12 +263,14 @@ std::vector<uint16_t> EncodeJointCommand(const JointCommand& joint,
 }
 
 std::vector<uint16_t> EncodeHandCommand(
-    const DeviceCommand& command, const ProductConfig& config,
-    const std::map<JointId, HandControlMode>& modes) {
+    const std::vector<JointCommand>& joints, HandControlMode mode,
+    const ProductConfig& config,
+    const std::map<JointId, HandControlMode>& modes, bool enabled) {
   if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return {};
   std::map<JointId, JointCommand> commands;
-  for (const auto& joint : command.joints) commands[joint.id] = joint;
-  std::vector<uint16_t> registers(1, 0x0100 | static_cast<uint8_t>(command.mode));
+  for (const auto& joint : joints) commands[joint.id] = joint;
+  std::vector<uint16_t> registers(1,
+      (static_cast<uint16_t>(enabled) << 8) | static_cast<uint8_t>(mode));
   for (JointId id : config.valid_joints) {
     if (!config.joint_limits.count(id)) continue;
     auto previous = modes.find(id);
@@ -263,58 +286,6 @@ std::vector<uint16_t> EncodeHandCommand(
     registers.insert(registers.end(), encoded.begin(), encoded.end());
   }
   return registers;
-}
-
-bool DecodeFeedbackRegisters(const ProductConfig& config, uint16_t address,
-                             const uint16_t* raw, size_t count,
-                             DeviceFeedback* feedback) {
-  if (!raw || !feedback ||
-      config.joint_command_format == JointCommandFormat::UNSPECIFIED)
-    return false;
-  if (address == kHandFeedbackRegister) {
-    if (count < HandFeedbackBytes(config.hand_feedback_format) / 2) return false;
-    feedback->hand = ParseHandInfo(raw, count, config.hand_feedback_format);
-    return true;
-  }
-  uint16_t joint_start = 0;
-  int joint_count = 0;
-  if (GetJointInputSpan(config, &joint_start, &joint_count) &&
-      address == joint_start) {
-    if (count < static_cast<size_t>(joint_count)) return false;
-    feedback->joints = ParseJoints(raw, count, config, address);
-    return true;
-  }
-  if (!config.has_tactile) return false;
-  if (address == 0x111A) {
-    if (count < 16) return false;
-    const auto status = ParseTactileStateError(raw[0]);
-    for (size_t i = 0; i < config.tactile_regions.size(); ++i) {
-      auto& region = feedback->tactile[static_cast<TactileSensorId>(i)];
-      region.state = (status.first & (1 << i)) != 0;
-      region.resultant_force = ParseTactileResultant(raw, static_cast<int>(i));
-    }
-    return true;
-  }
-  uint16_t region_start = 0x111A + 16;
-  for (size_t i = 0; i < config.tactile_regions.size(); ++i) {
-    const int points = config.tactile_regions[i].sensor_count;
-    const size_t registers = (points * 3 + 1) / 2;
-    if (address == region_start) {
-      if (count < registers) return false;
-      std::vector<uint8_t> bytes;
-      bytes.reserve(registers * 2);
-      // Tactile byte arrays are low-byte first inside each register.
-      for (size_t j = 0; j < registers; ++j) {
-        bytes.push_back(static_cast<uint8_t>(raw[j]));
-        bytes.push_back(static_cast<uint8_t>(raw[j] >> 8));
-      }
-      feedback->tactile[static_cast<TactileSensorId>(i)].distributed_force =
-          ParseTactileDistributed(bytes.data(), bytes.size(), points);
-      return true;
-    }
-    region_start += static_cast<uint16_t>(registers);
-  }
-  return false;
 }
 
 }  // namespace internal

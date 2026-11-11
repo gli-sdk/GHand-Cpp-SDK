@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "ghand/types.h"
-#include "device_data.h"
 #include "product_config.h"
 
 namespace ghand {
@@ -88,16 +87,17 @@ std::vector<float> ParseTactileDistributed(const uint8_t* data_bytes,
 std::vector<uint16_t> EncodeJointCommand(const JointCommand& joint,
                                        const ProductConfig& config);
 
-// Complete Modbus hand frame, including stopped entries for omitted joints.
-std::vector<uint16_t> EncodeHandCommand(
-    const DeviceCommand& command, const ProductConfig& config,
-    const std::map<JointId, HandControlMode>& modes);
+// Parse one tactile region after its complete summary/distribution reads.
+TactileData ParseTactileRegion(const uint16_t* summary, int region_index,
+                               const std::vector<uint16_t>& distribution,
+                               int sensor_count);
 
-// Decode one complete hand, joint, tactile status or tactile region block.
-// Failed/short blocks leave feedback unchanged; unrelated blocks are preserved.
-bool DecodeFeedbackRegisters(const ProductConfig& config, uint16_t address,
-                             const uint16_t* raw, size_t count,
-                             DeviceFeedback* feedback);
+// Complete hand command, including stopped entries for omitted joints.
+// The mode/enable header is encoded explicitly as one register.
+std::vector<uint16_t> EncodeHandCommand(
+    const std::vector<JointCommand>& joints, HandControlMode mode,
+    const ProductConfig& config,
+    const std::map<JointId, HandControlMode>& modes, bool enabled = true);
 
 }  // namespace internal
 }  // namespace ghand

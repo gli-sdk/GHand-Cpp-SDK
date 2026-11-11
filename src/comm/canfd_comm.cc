@@ -514,10 +514,7 @@ bool CANFDComm::MoveJoints(uint16_t slave,
 
   if (!IsConnected() || joints.empty()) return false;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
-  DeviceCommand command;
-  command.mode = mode;
-  command.joints = joints;
-  auto data = EncodeHandCommand(command, config_, joint_modes_[slave]);
+  auto data = EncodeHandCommand(joints, mode, config_, joint_modes_[slave], true);
   if (!WriteRegisters(slave, config_.mode_register, RegistersToBytes(data)))
     return false;
   hand_modes_[slave] = mode;
@@ -696,10 +693,7 @@ std::vector<JointData> CANFDComm::GetJoints(uint16_t slave) {
   for (size_t i = 0; i + 1 < bytes.size(); i += 2) {
     regs.push_back(static_cast<uint16_t>((bytes[i] << 8) | bytes[i + 1]));
   }
-  DeviceFeedback feedback;
-  if (!DecodeFeedbackRegisters(config_, start_addr, regs.data(), regs.size(),
-                               &feedback)) return {};
-  return feedback.joints;
+  return ParseJoints(regs.data(), regs.size(), config_, start_addr);
 }
 
 HandData CANFDComm::GetHandInfo(uint16_t slave, bool* ok) {
@@ -718,11 +712,8 @@ HandData CANFDComm::GetHandInfo(uint16_t slave, bool* ok) {
   for (size_t i = 0; i + 1 < bytes.size(); i += 2) {
     regs.push_back(static_cast<uint16_t>((bytes[i] << 8) | bytes[i + 1]));
   }
-  DeviceFeedback feedback;
-  const bool valid = DecodeFeedbackRegisters(
-      config_, kHandFeedbackRegister, regs.data(), regs.size(), &feedback);
-  if (ok) *ok = valid;
-  return feedback.hand;
+  if (ok) *ok = true;
+  return ParseHandInfo(regs.data(), regs.size(), config_.hand_feedback_format);
 }
 
 std::map<TactileSensorId, TactileData> CANFDComm::GetTactileData(
@@ -740,9 +731,6 @@ std::map<TactileSensorId, TactileData> CANFDComm::GetTactileData(
     regs.push_back(static_cast<uint16_t>((bytes[i] << 8) | bytes[i + 1]));
   }
 
-  DeviceFeedback feedback;
-  if (!DecodeFeedbackRegisters(config_, 0x111A, regs.data(), 16, &feedback)) return data;
-
   int current_addr = 0x111A + 16;
   for (size_t i = 0; i < config_.tactile_regions.size(); ++i) {
     const auto& region = config_.tactile_regions[i];
@@ -756,12 +744,10 @@ std::map<TactileSensorId, TactileData> CANFDComm::GetTactileData(
     for (size_t j = 0; j + 1 < dist_bytes.size(); j += 2)
       dist_data.push_back(static_cast<uint16_t>(
           (dist_bytes[j] << 8) | dist_bytes[j + 1]));
-    if (!DecodeFeedbackRegisters(config_, static_cast<uint16_t>(current_addr),
-                                 dist_data.data(), dist_data.size(), &feedback))
-      return data;
     current_addr += dist_regs;
     data.emplace(static_cast<TactileSensorId>(i),
-                 std::move(feedback.tactile[static_cast<TactileSensorId>(i)]));
+                 ParseTactileRegion(regs.data(), static_cast<int>(i), dist_data,
+                                    region.sensor_count));
   }
 
   return data;
@@ -859,7 +845,7 @@ void CANFDComm::PollLoop() {
     if (IsConnected())
       for (const auto& hand : GetConnectedHands()) {
         uint16_t slave = hand.slave_index;
-        DeviceFeedback feedback;
+        DeviceData feedback;
         HandRuntimeState machine = HandRuntimeState::INITIALIZED;
         if (!GetHandStateMachine(slave, &machine)) continue;
         if (machine == HandRuntimeState::POWER_ON_SELF_TEST) {
