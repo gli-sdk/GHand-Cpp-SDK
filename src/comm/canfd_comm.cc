@@ -107,6 +107,7 @@ bool CANFDComm::ReadRegisters(uint16_t slave, int addr, int count,
                               std::vector<uint8_t>* out_bytes, int func_code,
                               int timeout_ms) {
   std::lock_guard<std::mutex> io_lock(io_mutex_);
+  if (!driver_) return false;
   const auto request = canfd::EncodeReadRequest(
       src_id_, static_cast<uint8_t>(slave), static_cast<uint16_t>(addr),
       static_cast<uint16_t>(count), static_cast<uint8_t>(func_code));
@@ -152,6 +153,7 @@ bool CANFDComm::WriteRegisters(uint16_t slave, int addr,
                                const std::vector<uint8_t>& data,
                                int timeout_ms) {
   std::lock_guard<std::mutex> io_lock(io_mutex_);
+  if (!driver_) return false;
   const auto frames = canfd::EncodeWriteRequest(
       src_id_, static_cast<uint8_t>(slave), static_cast<uint16_t>(addr), data);
   if (frames.empty()) return false;
