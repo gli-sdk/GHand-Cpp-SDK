@@ -1288,8 +1288,7 @@ bool EtherCATComm::QueryFirmwareUpdateResults(FirmwareUpdateResults* results) {
       const int result_read =
           SDORead(1, kSdoFirmwareUpdate, 0x03, &size, &result, EC_TIMEOUTRXM);
       if (state_read > 0 && result_read > 0 && state == 0) {
-        if (result == 1 || result == 2 ||
-            (!UsesLite1Layout(config_) && (result == 4 || result == 5))) {
+        if (result == 1 || result == 2 || result == 4 || result == 5) {
           *out = result;
           return true;
         }
