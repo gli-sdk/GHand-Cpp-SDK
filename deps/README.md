@@ -45,7 +45,7 @@ Qt version's requirements (Qt 6.9 requires CMake 3.22 on most target platforms).
 The files under `deps/` are third-party components and are not relicensed by
 GHand.
 
-- SOEM 2.0.0: GPLv3 / Commercial dual license; this distribution uses GPLv3.
+- SOEM v2.0.1 headers and Windows library: GPLv3 / Commercial dual license. This distribution uses GPLv3. Rebuild the Linux archive for v2.0.1 before building the Linux SDK.
 - libmodbus: LGPL-2.1-or-later; Linux uses the system package, Windows
   distributions may include the DLL/import library with corresponding notices.
 - nlohmann/json: MIT.
