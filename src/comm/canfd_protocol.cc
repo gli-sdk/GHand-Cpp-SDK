@@ -3,96 +3,120 @@
 
 #include "canfd_protocol.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace ghand {
 namespace internal {
 namespace canfd {
 
-// C++11: static constexpr non-integral member needs out-of-line definition
-constexpr decltype(PacketAssembler::kAssemblyTimeout)
-    PacketAssembler::kAssemblyTimeout;
+static const uint8_t kCanfdLengths[] = {0, 1, 2, 3, 4, 5, 6, 7,
+                                        8, 12, 16, 20, 24, 32, 48, 64};
 
-bool PacketAssembler::Feed(const Frame& frame,
-                           std::vector<uint8_t>* out_payload) {
-  if (!out_payload) return false;
-
-  ArbitrationId arb(frame.id);
-  uint8_t seq = arb.seq();
-  uint8_t total = arb.total();
-
-  auto now = std::chrono::steady_clock::now();
-
-  // Timeout detection: if assembly is in progress and not completed within
-  // 500 ms, auto-reset.
-  if (expected_total_ != 0 && (now - first_frame_time_) > kAssemblyTimeout) {
-    Reset();
+static uint8_t NearestCanfdLength(uint8_t len) {
+  for (uint8_t vl : kCanfdLengths) {
+    if (vl >= len) return vl;
   }
-
-  // Single-frame packet (compatible with total=0 or total=1, consistent with
-  // sender).
-  if (total <= 1) {
-    out_payload->assign(frame.data, frame.data + frame.len);
-    return true;
-  }
-
-  if (expected_total_ == 0) {
-    expected_total_ = total;
-    frame_offsets_.assign(total, 0);
-    frame_lens_.assign(total, 0);
-    buffer_.clear();
-    received_mask_ = 0;
-    first_frame_time_ = now;
-  }
-
-  if (total != expected_total_) {
-    // Received packet with different total frame count, reset
-    Reset();
-    expected_total_ = total;
-    frame_offsets_.assign(total, 0);
-    frame_lens_.assign(total, 0);
-    buffer_.clear();
-    first_frame_time_ = now;
-  }
-
-  if (seq >= total) {
-    return false;
-  }
-
-  if (received_mask_ & (1 << seq)) {
-    // Duplicate frame, ignore
-    return false;
-  }
-
-  frame_offsets_[seq] = static_cast<uint16_t>(buffer_.size());
-  frame_lens_[seq] = frame.len;
-  buffer_.insert(buffer_.end(), frame.data, frame.data + frame.len);
-  received_mask_ |= (1 << seq);
-
-  // Check if all frames received
-  uint16_t expected_mask = (1U << total) - 1;
-  if (received_mask_ == expected_mask) {
-    out_payload->clear();
-    for (uint8_t i = 0; i < total; ++i) {
-      uint16_t off = frame_offsets_[i];
-      uint8_t len = frame_lens_[i];
-      out_payload->insert(out_payload->end(), buffer_.begin() + off,
-                          buffer_.begin() + off + len);
-    }
-    Reset();
-    return true;
-  }
-
-  return false;
+  return 64;
 }
 
-void PacketAssembler::Reset() {
-  buffer_.clear();
-  frame_offsets_.clear();
-  frame_lens_.clear();
-  expected_total_ = 0;
-  received_mask_ = 0;
-  first_frame_time_ = std::chrono::steady_clock::time_point{};
+uint32_t PackArbitration(int src_id, int dst_id, int ack,
+                                    int func_code, int start, int end,
+                                    int toggle, int seg_num) {
+  return ((src_id & 0x3F) << 23) | ((dst_id & 0x3F) << 17) |
+         ((ack & 0x01) << 16) | ((func_code & 0xFF) << 8) |
+         ((start & 0x01) << 7) | ((end & 0x01) << 6) | ((toggle & 0x01) << 5) |
+         (seg_num & 0x1F);
+}
+
+void UnpackArbitration(uint32_t can_id, int* src_id, int* dst_id,
+                                  int* ack, int* func_code, int* start,
+                                  int* end, int* toggle, int* seg_num) {
+  if (src_id) *src_id = (can_id >> 23) & 0x3F;
+  if (dst_id) *dst_id = (can_id >> 17) & 0x3F;
+  if (ack) *ack = (can_id >> 16) & 0x01;
+  if (func_code) *func_code = (can_id >> 8) & 0xFF;
+  if (start) *start = (can_id >> 7) & 0x01;
+  if (end) *end = (can_id >> 6) & 0x01;
+  if (toggle) *toggle = (can_id >> 5) & 0x01;
+  if (seg_num) *seg_num = can_id & 0x1F;
+}
+
+Frame EncodeFrame(uint32_t can_id, const uint8_t* data, uint8_t len) {
+  Frame frame;
+  frame.id = can_id;
+  if (len > sizeof(frame.data)) return frame;
+  if (len != 0) std::memcpy(frame.data, data, len);
+  frame.len = NearestCanfdLength(len);
+  return frame;
+}
+
+Frame EncodeReadRequest(uint8_t source, uint8_t slave, uint16_t address,
+                        uint16_t count, uint8_t function) {
+  const uint8_t data[] = {static_cast<uint8_t>(address >> 8),
+                          static_cast<uint8_t>(address),
+                          static_cast<uint8_t>(count >> 8),
+                          static_cast<uint8_t>(count)};
+  return EncodeFrame(PackArbitration(source, slave, 0, function), data, 4);
+}
+
+std::vector<Frame> EncodeWriteRequest(uint8_t source, uint8_t slave,
+                                      uint16_t address,
+                                      const std::vector<uint8_t>& data) {
+  if (data.empty() || data.size() % 2 != 0 || data.size() > 246) return {};
+  const uint8_t function = data.size() == 2 ? 0x06 : 0x10;
+  std::vector<uint8_t> payload = {static_cast<uint8_t>(address >> 8),
+                                 static_cast<uint8_t>(address)};
+  if (function == 0x10) {
+    const size_t count = data.size() / 2;
+    payload.push_back(static_cast<uint8_t>(count >> 8));
+    payload.push_back(static_cast<uint8_t>(count));
+    payload.push_back(static_cast<uint8_t>(data.size()));
+  }
+  payload.insert(payload.end(), data.begin(), data.end());
+  std::vector<Frame> frames;
+  const size_t total = (payload.size() + 63) / 64;
+  for (size_t segment = 0; segment < total; ++segment) {
+    const size_t offset = segment * 64;
+    const uint8_t len = static_cast<uint8_t>(
+        std::min(size_t{64}, payload.size() - offset));
+    frames.push_back(EncodeFrame(
+        PackArbitration(source, slave, 0, function, segment == 0,
+                        segment + 1 == total, segment % 2,
+                        static_cast<int>(segment)),
+        payload.data() + offset, len));
+  }
+  return frames;
+}
+
+bool ReadResponseAssembler::Feed(int start, int end, int toggle, int segment,
+                                 const uint8_t* data, uint8_t len,
+                                 int register_count,
+                                 std::vector<uint8_t>* out) {
+  if (!data || !out || len > 64 || register_count <= 0) return false;
+  // Preserve existing receive rules, including DLC padding and prefix removal.
+  if (start == 1 && end == 1) {
+    if (len < register_count * 2 + 1) return false;
+    out->assign(data + 1, data + 1 + register_count * 2);
+    return true;
+  }
+  if ((start == 1 && segment != 0) || (segment == 0 && start != 1) ||
+      toggle != segment % 2 ||
+      (segment > 0 && !segments_.count(segment - 1))) return false;
+  std::vector<uint8_t> bytes(data, data + len);
+  if (segment == 0 && !bytes.empty()) bytes.erase(bytes.begin());
+  segments_[segment] = std::move(bytes);
+  if (end != 1) return false;
+  out->clear();
+  for (const auto& part : segments_)
+    out->insert(out->end(), part.second.begin(), part.second.end());
+  if (segments_.size() != static_cast<size_t>(segment + 1)) return false;
+  if (out->size() < static_cast<size_t>(register_count * 2)) {
+    segments_.clear();
+    return false;
+  }
+  out->resize(register_count * 2);
+  return true;
 }
 
 }  // namespace canfd

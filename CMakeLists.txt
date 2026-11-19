@@ -115,10 +115,10 @@ set(SOURCES
     src/logging.cc
     src/types.cc
     src/comm/canfd_comm.cc
-    src/comm/canfd_driver_zlg.cc
+    src/comm/canfd_driver_zqwl.cc
     src/comm/canfd_protocol.cc
     src/comm/ethercat_comm.cc
-    src/comm/modbus_codec.cc
+    src/comm/register_codec.cc
     src/comm/rs485_comm.cc
     src/internal/ghand_impl.cc
     src/internal/ghand_callback_manager.cc

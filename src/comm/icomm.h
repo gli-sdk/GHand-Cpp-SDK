@@ -4,6 +4,8 @@
 #ifndef SRC_COMM_ICOMM_H_
 #define SRC_COMM_ICOMM_H_
 
+#include <chrono>
+#include <thread>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -124,6 +126,42 @@ class IComm {
   virtual FirmwareUpdateError BootUpdate(const std::string& filename,
                                          std::function<void(int)> progress) = 0;
   virtual bool QueryFirmwareUpdateResults(FirmwareUpdateResults* results) = 0;
+
+ protected:
+  // Shared device workflows, independent of wire encoding.
+  static bool WaitCommandMailbox(const std::function<bool(uint16_t*)>& read,
+                          int baseline = -1, int timeout_ms = 2000) {
+    auto start = std::chrono::steady_clock::now();
+    bool busy_seen = false;
+    while (std::chrono::steady_clock::now() - start <
+           std::chrono::milliseconds(timeout_ms)) {
+      uint16_t value = 0;
+      if (read(&value)) {
+        if (value == 0x0001) busy_seen = true;
+        bool terminal = value == 0x0100 || value == 0x0200 || value == 0x0300;
+        if (terminal && (busy_seen || value != baseline ||
+                         std::chrono::steady_clock::now() - start >=
+                             std::chrono::milliseconds(300))) {
+          return value == 0x0100;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+  }
+
+  static bool WaitConnectionState(const std::function<bool(uint16_t*)>& read) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline) {
+      uint16_t value = 0;
+      if (read(&value)) {
+        if ((value & 0xFF) == 1) return true;
+        if ((value & 0xFF) == 3) return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return false;
+  }
 };
 
 }  // namespace internal

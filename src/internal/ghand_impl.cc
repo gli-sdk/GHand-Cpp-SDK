@@ -93,16 +93,12 @@ namespace ghand {
 namespace internal {
 
 GHandImpl::GHandImpl(ProductType product_type, CommType comm_type)
-    : comm_type_(comm_type), product_type_(product_type), device_name_("") {
-  if (product_type == ProductType::AUTO) {
-    config_ = ProductConfig();
-  } else {
-    config_ = LoadProductConfig(product_type);
-    if (config_.name.empty()) {
-      GHAND_LOG_ERROR("Failed to load product config for product type: "
-                      << ToString(product_type));
-      return;
-    }
+    : comm_type_(comm_type), device_name_("") {
+  config_ = LoadProductConfig(product_type);
+  if (config_.name.empty()) {
+    GHAND_LOG_ERROR("Failed to load product config for product type: "
+                    << ToString(product_type));
+    return;
   }
 
   switch (comm_type) {
@@ -121,9 +117,7 @@ GHandImpl::GHandImpl(ProductType product_type, CommType comm_type)
   }
   callback_manager_ =
       std::unique_ptr<GHandCallbackManager>(new GHandCallbackManager());
-  if (product_type != ProductType::AUTO) {
-    SetupCallbacks();
-  }
+  SetupCallbacks();
 }
 
 GHandImpl::~GHandImpl() {
@@ -164,23 +158,11 @@ ResultOf<std::vector<ConnectedHand>> GHandImpl::ConnectToDevice(
               "no controllable hand found on the bus"};
     }
 
-    // Post-connection verification / auto-detection. The first hand on the
-    // bus identifies the product.
+    // Verify the reported device name against the selected product.
     device_info_ = hands.front().device_info;
     std::string dev_name = device_info_.device_name;
     if (!dev_name.empty()) {
-      if (product_type_ == ProductType::AUTO) {
-        config_ = FindConfigByName(dev_name);
-        if (config_.name.empty()) {
-          GHAND_LOG_ERROR("Auto-detection failed for device: " << dev_name);
-          comm_->Disconnect();
-          return {SdkError::CONFIG_ERROR,
-                  "auto-detection failed for device: " + dev_name};
-        }
-        comm_->UpdateConfig(config_);
-        SetupCallbacks();
-        GHAND_LOG_INFO("Auto-detected product: " << config_.name);
-      } else if (!config_.name.empty()) {
+      if (!config_.name.empty()) {
         std::vector<std::string> config_names = config_.aliases;
         config_names.push_back(config_.name);
         bool name_matched = false;
@@ -409,16 +391,19 @@ Result GHandImpl::MoveJoints(uint16_t slave_index,
     return {SdkError::INVALID_ARGUMENT, "joint command list is empty"};
   }
 
-  if (config_.product_type == ProductType::GHandLite1) {
-    if (mode == HandControlMode::MIT)
-      return {SdkError::NOT_SUPPORTED, "Lite1 does not support MIT mode"};
-    for (const auto& joint : joints) {
-      if (joint.control_mode == JointControlMode::MIT ||
-          joint.loop_type != JointLoopType::CLOSED_LOOP ||
-          joint.kp != 0 || joint.kd != 0)
-        return {SdkError::NOT_SUPPORTED,
-                "Lite1 supports closed-loop position, velocity and current control without MIT gains"};
-    }
+  if (config_.joint_command_format == JointCommandFormat::UNSPECIFIED)
+    return {SdkError::NOT_SUPPORTED, "unknown product configuration"};
+  if (!config_.supports_mit && mode == HandControlMode::MIT)
+    return {SdkError::NOT_SUPPORTED, "Lite1 does not support MIT mode"};
+  for (const auto& joint : joints) {
+    if ((!config_.supports_mit &&
+         joint.control_mode == JointControlMode::MIT) ||
+        (!config_.supports_loop_type &&
+         joint.loop_type != JointLoopType::CLOSED_LOOP) ||
+        (config_.joint_command_format == JointCommandFormat::BASIC &&
+         (joint.kp != 0 || joint.kd != 0)))
+      return {SdkError::NOT_SUPPORTED,
+              "Lite1 supports closed-loop position, velocity and current control without MIT gains"};
   }
 
   GHAND_LOG_DEBUG("Moving " << joints.size() << " joints");
