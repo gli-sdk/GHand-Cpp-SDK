@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Rebuilt the bundled Linux x86_64 SOEM static library from official v2.0.1 to match the shared SOEM headers and Windows library.
+
 ## [3.1.0] - 2026-10-30
 
 ### Added

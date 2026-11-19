@@ -3,21 +3,34 @@
 This file records the provenance required for the SOEM headers and prebuilt
 libraries bundled with the GHand C++ SDK.
 
-## Linux
-
-- Architecture: x86_64
-- Current archive: `deps/lib/linux/libsoem.a` (v2.0.0, not yet rebuilt).
-- Required archive: Release build from official SOEM v2.0.1 commit
-  `49fc34923b973c17700592319159af22157350c9`.
-- Shared headers in `deps/include/soem` are already at v2.0.1.
-  Rebuild and replace the Linux archive before building or distributing the
-  Linux SDK.
-
-## Windows
-
 - Upstream tag: `v2.0.1`
 - Commit: `49fc34923b973c17700592319159af22157350c9`
 - Headers: `deps/include/soem`
+
+## Linux
+
+- Architecture: x86_64
+- Build environment: Ubuntu 22.04.5 LTS, GCC 11.4.0, CMake 3.28.4
+- CMake generator: Unix Makefiles
+- Build type: Release
+- Output: `deps/lib/linux/libsoem.a`
+
+From a clean checkout of the official tag, run:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+  -DSOEM_BUILD_SAMPLES=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+cmake --build build --target soem
+```
+
+Copy `build/libsoem.a` to the SDK output path above. Position-independent code
+allows the archive to link into the SDK's shared library.
+
+Release validation: the generated `ec_options.h` matches the bundled header.
+The Linux SDK and all examples, including the Qt tactile display, built in
+Release mode. The basic connection example's `--help` ran successfully.
+
+## Windows
 
 - Architecture: x64
 - Compiler: MSVC

@@ -5,11 +5,9 @@ GHand C++ SDK includes or links against third-party software. Each third-party c
 ## SOEM
 
 - Name: Simple Open EtherCAT Master (SOEM)
-- Windows: v2.0.1, commit 49fc34923b973c17700592319159af22157350c9
 - Project: https://github.com/OpenEtherCATsociety/SOEM
-- Linux release tag: `v2.0.0`
-- Linux commit: `304d1c05eab77dc0d426f1a5cf09c8cc7dc03713`
-- Linux release short SHA: `304d1c0`
+- Linux and Windows release tag: `v2.0.1`
+- Commit: `49fc34923b973c17700592319159af22157350c9`
 - License: GPLv3 / Commercial dual license
 - Usage in this distribution: GPLv3 option
 - Integration: statically linked into `ghand` (`libsoem.a` / `soem.lib`)
@@ -19,8 +17,8 @@ The original SOEM copyright notices and license terms are preserved. See
 `LICENSES/SOEM-LICENSE.md` and `deps/SOEM_BUILD_INFO.md`.
 
 When distributing binaries built with SOEM, provide the corresponding official
-SOEM source code for the platform identified above. Release binaries must be built from an
-unmodified checkout of the corresponding official SOEM tag.
+SOEM source code. Release binaries must be built from an unmodified checkout of
+the official SOEM tag above.
 
 ## libmodbus
 
