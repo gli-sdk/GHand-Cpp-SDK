@@ -28,6 +28,9 @@ class Master;
 
 // Callback type definitions. A callback is registered on one hand (see
 // GHand::SetJointsCallback) and only receives that hand's data.
+// Callbacks run synchronously on the communication thread. Return promptly
+// and avoid blocking or time-consuming work. For heavier processing, use the
+// corresponding pull API on an application thread to read the latest data.
 using JointsCallback =
     std::function<void(const std::vector<JointData>& joints)>;
 using HandStateCallback = std::function<void(const HandData& state)>;
@@ -131,9 +134,12 @@ class GHAND_API GHand {
    */
   Result SetBaudrateConfig(CANFDBitTiming timing);
 
-  // Data (push): the callback fires only for this hand.
+  // Data (push): callbacks fire only for this hand and pause during power-on
+  // self-test, then resume automatically.
+  // Callbacks run synchronously on the communication thread. Return promptly
+  // and avoid blocking or time-consuming work. For heavier processing, read
+  // the latest cached data on an application thread using the pull APIs below.
   void SetJointsCallback(JointsCallback cb);
-  // Data callbacks pause during power-on self-test and resume automatically.
   void SetHandDataCallback(HandStateCallback cb);
   void SetTactileDataCallback(TactileDataCallback cb);
 

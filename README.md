@@ -140,6 +140,13 @@ target_link_libraries(your_target PRIVATE GHand::ghand)
 
 ## Quick Start
 
+Callbacks registered with `SetJointsCallback()`, `SetHandDataCallback()`, and
+`SetTactileDataCallback()` run synchronously on the communication thread.
+Return promptly and avoid blocking or time-consuming operations such as logging,
+file I/O, network requests, or heavy filtering. For heavier processing, use
+`GetJointsData()`, `GetHandData()`, or `GetTactileData()` on an application
+thread to read the latest cached data.
+
 ```cpp
 #include <iostream>
 #include "ghand/ghand.h"

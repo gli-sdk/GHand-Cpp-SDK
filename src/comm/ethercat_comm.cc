@@ -26,6 +26,7 @@
 #include <iostream>
 #include <memory>
 #include <sstream>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -130,15 +131,17 @@ size_t EthercatTxpdoSize(const ProductConfig& config) {
 
 struct EtherCATComm::SoemState {
   ecx_contextt ctx{};
+  bool context_open = false;
   uint8_t io_map[4096] = {0};
-  OSAL_THREAD_HANDLE threadrt{};
-  OSAL_THREAD_HANDLE thread1{};
+  std::thread cyclic_thread;
+  std::thread monitor_thread;
 };
 
 // Static member definitions
 std::function<void(int)> EtherCATComm::progress_callback_ = nullptr;
 EtherCATComm* EtherCATComm::foe_instance_ = nullptr;
 static std::atomic<bool> print_debug_info{false};
+static thread_local const EtherCATComm* cyclic_thread_owner = nullptr;
 
 EtherCATComm::EtherCATComm(const ProductConfig& config)
     : soem_(std::unique_ptr<SoemState>(new SoemState())), config_(config) {
@@ -146,42 +149,38 @@ EtherCATComm::EtherCATComm(const ProductConfig& config)
 }
 
 EtherCATComm::~EtherCATComm() {
-  StopThreads();
   Disconnect();
 }
 
-// Static thread wrapper functions
-
-void EtherCATComm::EcatthreadWrapper(void* arg) {
-  auto* self = static_cast<EtherCATComm*>(arg);
-  self->Ecatthread();
-}
-
-void EtherCATComm::EcatcheckWrapper(void* arg) {
-  auto* self = static_cast<EtherCATComm*>(arg);
-  self->Ecatcheck();
-}
-
-void EtherCATComm::StartThreads() {
-  if (!threads_started_) {
-    dorun_ = 1;
-    osal_thread_create_rt(&soem_->threadrt, 128000,
-                          reinterpret_cast<void*>(EcatthreadWrapper), this);
-    osal_thread_create(&soem_->thread1, 128000,
-                       reinterpret_cast<void*>(EcatcheckWrapper), this);
-
-    threads_started_ = true;
+bool EtherCATComm::StartThreads() {
+  if (soem_->cyclic_thread.joinable()) return true;
+  dorun_ = 1;
+  stop_threads_ = false;
+  try {
+    soem_->cyclic_thread = std::thread(&EtherCATComm::Ecatthread, this);
+#ifdef _WIN32
+    SetThreadPriority(soem_->cyclic_thread.native_handle(),
+                      THREAD_PRIORITY_TIME_CRITICAL);
+#else
+    sched_param priority{};
+    priority.sched_priority = 40;
+    pthread_setschedparam(soem_->cyclic_thread.native_handle(), SCHED_FIFO,
+                         &priority);
+#endif
+    soem_->monitor_thread = std::thread(&EtherCATComm::Ecatcheck, this);
+  } catch (const std::system_error& error) {
+    StopThreads();
+    GHAND_LOG_ERROR("Cannot start EtherCAT threads: " << error.what());
+    return false;
   }
+  return true;
 }
 
 void EtherCATComm::StopThreads() {
-  if (threads_started_) {
-    threads_started_ = false;
-    dorun_ = 0;
-    for (int i = 0; i < 50; ++i) {
-      osal_usleep(1000);
-    }
-  }
+  stop_threads_ = true;
+  dorun_ = 0;
+  if (soem_->cyclic_thread.joinable()) soem_->cyclic_thread.join();
+  if (soem_->monitor_thread.joinable()) soem_->monitor_thread.join();
 }
 
 std::map<std::string, std::string> EtherCATComm::SearchAdapters() {
@@ -228,10 +227,12 @@ bool EtherCATComm::SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) {
 
 int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
                           uint8_t baudrate_gear) {
+  if (cyclic_thread_owner == this) return -1;
   (void)baudrate_gear;
   GHAND_LOG_INFO("EtherCAT connecting to: " << device_name);
 
   std::lock_guard<std::mutex> lock(context_mutex_);
+  if (soem_->context_open) return -1;
 
   // Step 1: try to acquire device lock (prevent multi-process access)
   std::string lock_path = GetAdapterLockPath(device_name);
@@ -247,33 +248,42 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
   hand_modes_.clear();
   hands_.clear();
 
-  ResetContext();
-  if (ecx_init(&soem_->ctx, device_name.c_str()) <= 0) {
-    GHAND_LOG_ERROR("Unable to initialize EtherCAT adapter: " << device_name);
+  const auto fail_connect = [this](int error) {
+    StopThreads();
+    CloseContext();
+    hands_.clear();
+    rxpdo_buffers_.clear();
+    rxpdo_sizes_.clear();
     device_lock_.Release();
-    return -2;
+    return error;
+  };
+
+  ResetContext();
+  const int init_result = ecx_init(&soem_->ctx, device_name.c_str());
+  // SOEM allocates its mailbox pool before attempting to open the adapter.
+  soem_->context_open = true;
+  if (init_result <= 0) {
+    GHAND_LOG_ERROR("Unable to initialize EtherCAT adapter: " << device_name);
+    return fail_connect(-2);
   }
 
   int config_result = ecx_config_init(&soem_->ctx);
   if (config_result <= 0 || soem_->ctx.slavecount <= 0) {
     GHAND_LOG_ERROR("No devices found on adapter: " << device_name);
-    device_lock_.Release();
-    return -3;
+    return fail_connect(-3);
   }
 
   ec_groupt* group = &soem_->ctx.grouplist[0];
   int map_result = ecx_config_map_group(&soem_->ctx, &soem_->io_map, 0);
   if (map_result <= 0) {
-    device_lock_.Release();
-    return -4;
+    return fail_connect(-4);
   }
 
   uint16_t safe_op_state =
       ecx_statecheck(&soem_->ctx, 0, EC_STATE_SAFE_OP, EC_TIMEOUTSTATE);
 
   if (safe_op_state != EC_STATE_SAFE_OP) {
-    device_lock_.Release();
-    return -5;
+    return fail_connect(-5);
   }
 
   // The hand firmware serves SDO reads only from SAFE_OP onwards.
@@ -288,8 +298,7 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
   }
   if (hands_.empty()) {
     GHAND_LOG_ERROR("No controllable hands found on adapter: " << device_name);
-    device_lock_.Release();
-    return -3;
+    return fail_connect(-3);
   }
   rxpdo_size_ = EthercatRxpdoSize(config_);
   rxpdo_buffers_.assign(static_cast<size_t>(soem_->ctx.slavecount) + 1,
@@ -303,9 +312,7 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
         entry.Ibytes != EthercatTxpdoSize(config_)) {
       GHAND_LOG_ERROR(
           "EtherCAT PDO mapping does not match the configured product");
-      hands_.clear();
-      device_lock_.Release();
-      return -4;
+      return fail_connect(-4);
     }
   }
 
@@ -318,13 +325,14 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
   soem_->ctx.slavelist[0].state = EC_STATE_OPERATIONAL;
   ecx_writestate(&soem_->ctx, 0);
 
-  StartThreads();
+  if (!StartThreads()) {
+    return fail_connect(-6);
+  }
 
   uint16_t op_state =
       ecx_statecheck(&soem_->ctx, 0, EC_STATE_OPERATIONAL, EC_TIMEOUTSTATE);
   if (op_state != EC_STATE_OPERATIONAL) {
-    device_lock_.Release();
-    return -6;
+    return fail_connect(-6);
   }
 
   inOP_ = 1;
@@ -334,6 +342,10 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
 }
 
 int EtherCATComm::Disconnect() {
+  if (cyclic_thread_owner == this) {
+    GHAND_LOG_ERROR("Disconnect EtherCAT from an application thread");
+    return -1;
+  }
   StopThreads();
   std::lock_guard<std::mutex> lock(context_mutex_);
   inOP_ = 0;
@@ -344,10 +356,11 @@ int EtherCATComm::Disconnect() {
   rxpdo_size_ = EthercatRxpdoSize(config_);
   joint_commands_.clear();
   hand_modes_.clear();
-  if (soem_->ctx.slavecount > 0) {
+  if (soem_->context_open && soem_->ctx.slavecount > 0) {
     soem_->ctx.slavelist[0].state = EC_STATE_INIT;
     ecx_writestate(&soem_->ctx, 0);
   }
+  CloseContext();
 
   hands_.clear();
   rxpdo_buffers_.clear();
@@ -356,6 +369,13 @@ int EtherCATComm::Disconnect() {
   device_lock_.Release();
 
   return 0;
+}
+
+void EtherCATComm::CloseContext() {
+  if (!soem_->context_open) return;
+  ecx_close(&soem_->ctx);
+  soem_->context_open = false;
+  ResetContext();
 }
 
 void EtherCATComm::ResetContext() {
@@ -457,6 +477,7 @@ uint8_t* EtherCATComm::ReadTxPDO(uint16 slave) {
 }
 
 void EtherCATComm::Ecatthread() {
+  cyclic_thread_owner = this;
   ec_timet ts;
   int ht;
   static int64_t toff = 0;
@@ -485,7 +506,7 @@ void EtherCATComm::Ecatthread() {
     ecx_send_processdata(&soem_->ctx);
   }
 
-  while (threads_started_) {
+  while (!stop_threads_) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
     if (dorun_ > 0) {
@@ -548,11 +569,11 @@ void EtherCATComm::Ecatthread() {
 
 void EtherCATComm::Ecatcheck() {
   int slaveix;
-  while (threads_started_) {
+  while (!stop_threads_) {
     osal_usleep(50000);
+    if (stop_threads_) break;
 
-    if (inOP_ && ((dowkccheck_ > 2) ||
-                  soem_->ctx.grouplist[currentgroup_].docheckstate)) {
+    if (inOP_) {
       std::unique_lock<std::mutex> lock(rt_context_mutex_, std::try_to_lock);
 
       if (!lock.owns_lock()) {
@@ -560,6 +581,10 @@ void EtherCATComm::Ecatcheck() {
       }
 
       if (firmware_reset_pending_) continue;
+      if (dowkccheck_ <= 2 &&
+          !soem_->ctx.grouplist[currentgroup_].docheckstate) {
+        continue;
+      }
 
       soem_->ctx.grouplist[currentgroup_].docheckstate = FALSE;
       ecx_readstate(&soem_->ctx);
@@ -587,7 +612,6 @@ void EtherCATComm::Ecatcheck() {
                            EC_TIMEOUTRET);
             if (slave->state == EC_STATE_NONE) {
               slave->islost = TRUE;
-              threads_started_ = false;
               is_connected_ = false;
               slave->mbxhandlerstate = ECT_MBXH_LOST;
               if (slave->Ibytes) {
@@ -600,12 +624,10 @@ void EtherCATComm::Ecatcheck() {
           if (slave->state <= EC_STATE_INIT) {
             if (ecx_recover_slave(&soem_->ctx, slaveix, kEcTimeoutMon)) {
               slave->islost = FALSE;
-              threads_started_ = true;
               is_connected_ = true;
             }
           } else {
             slave->islost = FALSE;
-            threads_started_ = true;
             is_connected_ = true;
           }
         }
@@ -659,9 +681,12 @@ FirmwareUpdateError EtherCATComm::CompleteFirmwareResetHandshake(
   dorun_ = 1;
   soem_->ctx.slavelist[slave].state = EC_STATE_OPERATIONAL;
   ecx_writestate(&soem_->ctx, slave);
-  StartThreads();
+  if (!StartThreads()) {
+    return FirmwareUpdateError::SWITCH_COMM_STATE_FAILED;
+  }
   if (ecx_statecheck(&soem_->ctx, slave, EC_STATE_OPERATIONAL,
                      EC_TIMEOUTSTATE * 10) != EC_STATE_OPERATIONAL) {
+    StopThreads();
     GHAND_LOG_ERROR(
         "Failed to switch communication state after firmware FOE transfer");
     return FirmwareUpdateError::SWITCH_COMM_STATE_FAILED;
@@ -766,6 +791,7 @@ void EtherCATComm::LogSoemErrors(const char* phase) {
 
 FirmwareUpdateError EtherCATComm::BootUpdate(
     const std::string& file_path, std::function<void(int)> progress_callback) {
+  if (cyclic_thread_owner == this) return FirmwareUpdateError::NOT_SUPPORTED;
   auto hands = GetConnectedHands();
   if (hands.size() != 1 || hands.front().slave_index != 1)
     return FirmwareUpdateError::NOT_SUPPORTED;
@@ -808,10 +834,9 @@ FirmwareUpdateError EtherCATComm::BootUpdate(
   int filesize = 0;
   int slave = 1;
   // Normal communication stays unavailable until the post-update reconnect.
-  is_connected_ = false;
   inOP_ = 0;
-  dorun_ = 0;
   StopThreads();
+  is_connected_ = false;
   progress_callback_ = progress_callback;
   foe_instance_ = this;
   soem_->ctx.slavelist[0].state = EC_STATE_SAFE_OP;

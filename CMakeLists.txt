@@ -227,8 +227,38 @@ add_custom_command(TARGET ghand POST_BUILD
     COMMENT "Copying config files to build/config/ and build/examples/config/"
 )
 
+# Copy the shared library and its runtime dependencies next to an executable.
+# Shared by examples/ and the optional internal tools/.
+function(copy_runtime_for_target target_name)
+    add_custom_command(TARGET ${target_name} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:ghand>"
+            "$<TARGET_FILE_DIR:${target_name}>"
+        COMMENT "Copying ghand shared library to ${target_name} directory"
+    )
+
+    get_target_property(DLL_LIST ghand RUNTIME_DLL_LIST)
+    if(DLL_LIST)
+        foreach(dll_path ${DLL_LIST})
+            if(EXISTS "${dll_path}")
+                add_custom_command(TARGET ${target_name} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${dll_path}"
+                        "$<TARGET_FILE_DIR:${target_name}>"
+                )
+            endif()
+        endforeach()
+    endif()
+endfunction()
+
 # ========== Examples ==========
 add_subdirectory(examples)
+
+# ========== Internal tools (not part of the public repository) ==========
+# The directory is gitignored; public checkouts must still configure cleanly.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/CMakeLists.txt")
+    add_subdirectory(tools)
+endif()
 
 # ========== Install rules ==========
 install(TARGETS ghand

@@ -116,16 +116,16 @@ class EtherCATComm : public IComm {
 
   // Instance state
   std::unique_ptr<SoemState> soem_;
-  bool threads_started_ = false;
+  std::atomic<bool> stop_threads_{true};
   std::atomic<bool> firmware_reset_pending_{false};
 
   int expectedWKC_ = 0;
   int wkc_ = 0;
   int mappingdone_ = 0;
   std::atomic<int> dorun_{0};
-  int inOP_ = 0;
-  bool is_connected_ = false;
-  int dowkccheck_ = 0;
+  std::atomic<int> inOP_{0};
+  std::atomic<bool> is_connected_{false};
+  std::atomic<int> dowkccheck_{0};
   int currentgroup_ = 0;
   int cycle_ = 0;
   int64_t cycletime_ = 10000000;
@@ -172,19 +172,15 @@ class EtherCATComm : public IComm {
   void LogSoemErrors(const char* phase);
 
   // Methods
+  void CloseContext();
   void ResetContext();
   bool InputBin(const char* fname, int* length);
 
-  void StartThreads();
+  bool StartThreads();
   void StopThreads();
 
-  // Instance thread methods (called by static wrapper functions)
   void Ecatthread();
   void Ecatcheck();
-
-  // Static thread entry points (required by OSAL to be C function pointers)
-  static void EcatthreadWrapper(void* arg);
-  static void EcatcheckWrapper(void* arg);
 
   // Firmware version helper
   std::string ReadFirmwareVersion(uint16_t slave, uint8_t mcu_id);

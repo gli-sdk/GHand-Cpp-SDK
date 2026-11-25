@@ -136,6 +136,11 @@ target_link_libraries(your_target PRIVATE GHand::ghand)
 
 ## 🚀 快速开始
 
+`SetJointsCallback()`、`SetHandDataCallback()` 和 `SetTactileDataCallback()`
+注册的回调在通信线程上同步执行。请尽快返回，避免在回调中执行同步日志、文件读写、
+网络请求或耗时滤波。需要复杂处理时，请在应用线程调用 `GetJointsData()`、
+`GetHandData()` 或 `GetTactileData()`，读取最新缓存数据。
+
 ```cpp
 #include <iostream>
 #include "ghand/ghand.h"
