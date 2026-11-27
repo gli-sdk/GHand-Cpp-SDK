@@ -1,6 +1,6 @@
 # GHand SDK C++
 
-[![Version](https://img.shields.io/badge/version-V3.1.0-blue.svg)](include/ghand/version.h)
+[![Version](https://img.shields.io/badge/version-V3.1.1-blue.svg)](include/ghand/version.h)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
 [![C++](https://img.shields.io/badge/C%2B%2B-11-blue.svg)](https://en.cppreference.com/w/cpp/11)
@@ -23,18 +23,18 @@ GHand C++ SDK 用于控制 GHand 灵巧手，支持 EtherCAT、CANFD 和 RS485 �
 - 支持同款左右手共用一条总线，控制与反馈按手隔离
 - 提供 Windows DLL 与 Linux 共享库构建
 
-V3.1.0 使用 `Master` / `GHand` 所有权模型与新协议命令类型。
+V3.1.1 使用 `Master` / `GHand` 所有权模型与新协议命令类型。
 从 2.x 升级的应用需要使用匹配的头文件和库重新编译；API 与协议迁移说明见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 产品支持矩阵
 
-当前 V3.1.0 同时支持 GHand5 和 GHandLite1。
+当前 V3.1.1 同时支持 GHand5 和 GHandLite1。
 GHandLite1 不支持 MIT 和闭环控制，默认使用半闭环控制。
 
 | 产品 | SDK 版本 | 通信方式 | 控制模式 | 触觉能力 |
 | --- | --- | --- | --- | --- |
-| GHand5 | 当前 V3.1.0 | EtherCAT、CANFD、RS485 | 位置、速度、电流、MIT、自定义（CUSTOM）；支持闭环和半闭环 | 五指三轴力反馈、触觉回调、开启/关闭采集及归零；可选 Qt 显示 |
-| GHandLite1 | 当前 V3.1.0 | EtherCAT、CANFD、RS485 | 位置、速度、电流、自定义（CUSTOM）；默认半闭环，不支持 MIT 和闭环 | 暂不支持 |
+| GHand5 | 当前 V3.1.1 | EtherCAT、CANFD、RS485 | 位置、速度、电流、MIT、自定义（CUSTOM）；支持闭环和半闭环 | 五指三轴力反馈、触觉回调、开启/关闭采集及归零；可选 Qt 显示 |
+| GHandLite1 | 当前 V3.1.1 | EtherCAT、CANFD、RS485 | 位置、速度、电流、自定义（CUSTOM）；默认半闭环，不支持 MIT 和闭环 | 暂不支持 |
 
 ## 📖 官方文档
 

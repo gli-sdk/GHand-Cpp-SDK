@@ -1,5 +1,5 @@
 # GHand SDK C++
-[![Version](https://img.shields.io/badge/version-V3.1.0-blue.svg)](include/ghand/version.h)
+[![Version](https://img.shields.io/badge/version-V3.1.1-blue.svg)](include/ghand/version.h)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
 [![C++](https://img.shields.io/badge/C%2B%2B-11-blue.svg)](https://en.cppreference.com/w/cpp/11)
@@ -22,19 +22,19 @@ C++ SDK for GHand dexterous hands, supporting EtherCAT, CANFD, and RS485 communi
 - Same-product left and right hands sharing a bus with independent control and feedback
 - Windows DLL and Linux shared-library builds
 
-V3.1.0 uses the `Master` / `GHand` ownership model and new-protocol command types.
+V3.1.1 uses the `Master` / `GHand` ownership model and new-protocol command types.
 Applications upgrading from 2.x must rebuild against matching headers and libraries;
 see [CHANGELOG.md](CHANGELOG.md) for API and protocol migration details.
 
 ## Product Support Matrix
 
-Both GHand5 and GHandLite1 are supported in V3.1.0.
+Both GHand5 and GHandLite1 are supported in V3.1.1.
 GHandLite1 does not support MIT or closed-loop control; its default is semi-closed-loop control.
 
 | Product | SDK version | Transports | Control modes | Tactile capabilities |
 | --- | --- | --- | --- | --- |
-| GHand5 | Current V3.1.0 | EtherCAT, CANFD, RS485 | Position, velocity, current, MIT, CUSTOM; closed-loop and semi-closed-loop | Five-finger three-axis force feedback, tactile callbacks, acquisition on/off and zeroing; optional Qt display |
-| GHandLite1 | Current V3.1.0 | EtherCAT, CANFD, RS485 | Position, velocity, current, CUSTOM; semi-closed-loop by default; no MIT or closed-loop | Not supported yet |
+| GHand5 | Current V3.1.1 | EtherCAT, CANFD, RS485 | Position, velocity, current, MIT, CUSTOM; closed-loop and semi-closed-loop | Five-finger three-axis force feedback, tactile callbacks, acquisition on/off and zeroing; optional Qt display |
+| GHandLite1 | Current V3.1.1 | EtherCAT, CANFD, RS485 | Position, velocity, current, CUSTOM; semi-closed-loop by default; no MIT or closed-loop | Not supported yet |
 
 ## Official Documentation
 

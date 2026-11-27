@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-11-27
+
 ### Changed
 - Rebuilt the bundled Linux x86_64 SOEM static library from official v2.0.1 to match the shared SOEM headers and Windows library.
+- Unified internal `IComm` command methods on `SdkError` so classified failures (timeout, protocol error, config error, device rejection) propagate to callers instead of being flattened to a generic transport/rejection error. Public API signatures and ABI are unchanged.
+
+### Fixed
+- Join EtherCAT worker threads on stop and close the SOEM context on every disconnect/failure path, eliminating per-cycle handle and thread accumulation.
+- Gate feedback callbacks on runtime state consistently across EtherCAT/CANFD/RS485; unknown state now fails open so healthy feedback is not suppressed.
+- Treat missing or invalid ZQWL adapter configuration ACKs as explicit timeout/protocol errors instead of reporting silent success.
+- Reject concurrent EtherCAT firmware upgrades with a distinct `UPDATE_IN_PROGRESS` error and scope FoE progress callbacks/packet state to each instance.
 
 ## [3.1.0] - 2026-10-30
 

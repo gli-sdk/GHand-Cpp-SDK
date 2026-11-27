@@ -155,6 +155,8 @@ class GHAND_API GHand {
    * Currently requires EtherCAT with this hand as the only device at index 1.
    * Returns UPDATE_IN_PROGRESS if another EtherCAT firmware update is active
    * in this process.
+   * Returns NO_UPGRADE_RESULT if the query succeeds and a device result is 4.
+   * Returns QUERY_FAILED if the result query fails or returns an invalid value.
    */
   FirmwareUpdateError BootUpdate(const std::string& filename,
                                  std::function<void(int)> progress_callback);

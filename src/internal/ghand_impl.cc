@@ -69,12 +69,17 @@ ghand::FirmwareUpdateError CheckFirmwareUpdateResults(
   const uint8_t values[] = {results.main, results.position_sensor,
                            results.tactile_board, results.motor_driver,
                            results.thumb_tactile, results.finger_tactile};
+  bool no_upgrade_result = false;
   for (size_t i = 0; i < 6; ++i) {
     if (lite1 && (i == 1 || i == 4 || i == 5)) continue;
     const uint8_t value = values[i];
-    if (value != 1 && value != 2 && value != 5)
+    if (value == 4) {
+      no_upgrade_result = true;
+    } else if (value != 1 && value != 2 && value != 5) {
       return ghand::FirmwareUpdateError::QUERY_FAILED;
+    }
   }
+  if (no_upgrade_result) return ghand::FirmwareUpdateError::NO_UPGRADE_RESULT;
   if (results.main == 2)
     return ghand::FirmwareUpdateError::MAIN_CONTROLLER_FAILED;
   if (!lite1 && results.position_sensor == 2)
