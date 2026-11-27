@@ -1421,7 +1421,7 @@ std::string EtherCATComm::ReadFirmwareVersion(uint16_t slave,
 
 bool EtherCATComm::QueryFirmwareUpdateResults(FirmwareUpdateResults* results) {
   if (results == nullptr) return false;
-  auto read_result = [this](uint8_t cmd, uint8_t* out) -> bool {
+  auto read_result = [this](uint8_t cmd, FirmwareResult* out) -> bool {
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(kFirmwareQueryTimeoutMs);
     int size = sizeof(cmd);
@@ -1441,11 +1441,12 @@ bool EtherCATComm::QueryFirmwareUpdateResults(FirmwareUpdateResults* results) {
       const int result_read =
           SDORead(1, kSdoFirmwareUpdate, 0x03, &size, &result, EC_TIMEOUTRXM);
       if (state_read > 0 && result_read > 0 && state == 0) {
-        if (result == 1 || result == 2 || result == 4 || result == 5) {
-          *out = result;
+        const auto firmware_result = static_cast<FirmwareResult>(result);
+        if (IsFinalFirmwareResult(firmware_result)) {
+          *out = firmware_result;
           return true;
         }
-        if (result != 0) {
+        if (firmware_result != FirmwareResult::kPending) {
           GHAND_LOG_ERROR("Firmware result query returned invalid result "
                           << static_cast<int>(result) << " for command 0x"
                           << std::hex << static_cast<int>(cmd));

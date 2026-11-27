@@ -36,14 +36,20 @@ struct ConnectedHand {
   DeviceInfo device_info;
 };
 
-// Raw protocol results: 1 success, 2 failure, 4 no result, 5 no upgrade needed.
+constexpr bool IsFinalFirmwareResult(FirmwareResult result) {
+  return result == FirmwareResult::kSuccess ||
+         result == FirmwareResult::kFailed ||
+         result == FirmwareResult::kNoResult ||
+         result == FirmwareResult::kNotNeeded;
+}
+
 struct FirmwareUpdateResults {
-  uint8_t main = 0;
-  uint8_t position_sensor = 0;
-  uint8_t tactile_board = 0;
-  uint8_t motor_driver = 0;
-  uint8_t thumb_tactile = 0;
-  uint8_t finger_tactile = 0;
+  FirmwareResult main = FirmwareResult::kPending;
+  FirmwareResult position_sensor = FirmwareResult::kPending;
+  FirmwareResult tactile_board = FirmwareResult::kPending;
+  FirmwareResult motor_driver = FirmwareResult::kPending;
+  FirmwareResult thumb_tactile = FirmwareResult::kPending;
+  FirmwareResult finger_tactile = FirmwareResult::kPending;
 };
 
 /**

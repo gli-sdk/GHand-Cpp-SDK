@@ -46,6 +46,15 @@ enum class SdkError : uint8_t {
 
 GHAND_API const char* ToString(SdkError error);  // NOLINT(runtime/string)
 
+// Device-reported firmware update results.
+enum class FirmwareResult : uint8_t {
+  kPending = 0,  // No result byte available yet
+  kSuccess = 1,
+  kFailed = 2,
+  kNoResult = 4,
+  kNotNeeded = 5,
+};
+
 // Firmware update error codes
 enum class FirmwareUpdateError : int {
   SUCCESS = 0,
@@ -64,7 +73,7 @@ enum class FirmwareUpdateError : int {
   NOT_SUPPORTED = 12,
   QUERY_FAILED = 13,  // Failed to query upgrade results
   UPDATE_IN_PROGRESS = 14,  // An EtherCAT firmware update is already running
-  NO_UPGRADE_RESULT = 15,  // Device reported no upgrade result (result code 4)
+  NO_UPGRADE_RESULT = 15,  // Device reported FirmwareResult::kNoResult
 };
 
 // Protocol bytes in little-endian bit order; all reserved bits are preserved.

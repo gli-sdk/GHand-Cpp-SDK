@@ -61,36 +61,41 @@ bool IsVersionNewer(const std::string& old_ver, const std::string& new_ver) {
   return false;
 }
 
-// Every supported MCU must report success or no upgrade needed.
-// Missing results are
-// query failures; explicit upgrade failures map to the corresponding MCU.
 ghand::FirmwareUpdateError CheckFirmwareUpdateResults(
-    const ghand::internal::FirmwareUpdateResults& results, bool lite1 = false) {
-  const uint8_t values[] = {results.main, results.position_sensor,
-                           results.tactile_board, results.motor_driver,
-                           results.thumb_tactile, results.finger_tactile};
+    const ghand::internal::FirmwareUpdateResults& results, bool lite1) {
+  using ghand::FirmwareResult;
+  using ghand::FirmwareUpdateError;
+  struct McuResult {
+    FirmwareResult value;
+    FirmwareUpdateError failure;
+    bool supported_on_lite1;
+  };
+  const McuResult mcus[] = {
+      {results.main, FirmwareUpdateError::MAIN_CONTROLLER_FAILED, true},
+      {results.position_sensor, FirmwareUpdateError::POSITION_SENSOR_FAILED,
+       false},
+      {results.tactile_board, FirmwareUpdateError::TACTILE_SENSOR_FAILED, true},
+      {results.motor_driver, FirmwareUpdateError::MOTOR_DRIVER_FAILED, true},
+      {results.thumb_tactile, FirmwareUpdateError::TACTILE_SENSOR_FAILED, false},
+      {results.finger_tactile, FirmwareUpdateError::TACTILE_SENSOR_FAILED, false},
+  };
+
+  // Query errors take precedence over no-result reports and MCU failures.
   bool no_upgrade_result = false;
-  for (size_t i = 0; i < 6; ++i) {
-    if (lite1 && (i == 1 || i == 4 || i == 5)) continue;
-    const uint8_t value = values[i];
-    if (value == 4) {
+  auto first_failure = FirmwareUpdateError::SUCCESS;
+  for (const auto& mcu : mcus) {
+    if (lite1 && !mcu.supported_on_lite1) continue;
+    if (!ghand::internal::IsFinalFirmwareResult(mcu.value))
+      return FirmwareUpdateError::QUERY_FAILED;
+    if (mcu.value == FirmwareResult::kNoResult) {
       no_upgrade_result = true;
-    } else if (value != 1 && value != 2 && value != 5) {
-      return ghand::FirmwareUpdateError::QUERY_FAILED;
+    } else if (mcu.value == FirmwareResult::kFailed &&
+               first_failure == FirmwareUpdateError::SUCCESS) {
+      first_failure = mcu.failure;
     }
   }
-  if (no_upgrade_result) return ghand::FirmwareUpdateError::NO_UPGRADE_RESULT;
-  if (results.main == 2)
-    return ghand::FirmwareUpdateError::MAIN_CONTROLLER_FAILED;
-  if (!lite1 && results.position_sensor == 2)
-    return ghand::FirmwareUpdateError::POSITION_SENSOR_FAILED;
-  if (results.tactile_board == 2)
-    return ghand::FirmwareUpdateError::TACTILE_SENSOR_FAILED;
-  if (results.motor_driver == 2)
-    return ghand::FirmwareUpdateError::MOTOR_DRIVER_FAILED;
-  if (!lite1 && (results.thumb_tactile == 2 || results.finger_tactile == 2))
-    return ghand::FirmwareUpdateError::TACTILE_SENSOR_FAILED;
-  return ghand::FirmwareUpdateError::SUCCESS;
+  return no_upgrade_result ? FirmwareUpdateError::NO_UPGRADE_RESULT
+                           : first_failure;
 }
 
 }  // anonymous namespace
