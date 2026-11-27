@@ -71,6 +71,49 @@ inline int modbus_write_registers(modbus_t*, int, int, const uint16_t*) {
 namespace ghand {
 namespace internal {
 
+namespace {
+
+// libmodbus reports failures as a negative return with errno set: Modbus
+// exception responses are device rejections, framing errors are protocol
+// violations, and a response timeout keeps its POSIX class.
+SdkError ClassifyModbusFailure() {
+#ifdef GHAND_NO_LIBMODBUS
+  return SdkError::TRANSPORT_ERROR;
+#else
+  switch (errno) {
+    case ETIMEDOUT:
+      return SdkError::TIMEOUT;
+    case EMBXILFUN:
+    case EMBXILADD:
+    case EMBXILVAL:
+    case EMBXSFAIL:
+    case EMBXACK:
+    case EMBXSBUSY:
+    case EMBXNACK:
+    case EMBXMEMPAR:
+    case EMBXGPATH:
+    case EMBXGTAR:
+      return SdkError::DEVICE_REJECTED;
+    case EMBBADCRC:
+    case EMBBADDATA:
+    case EMBBADEXC:
+    case EMBUNKEXC:
+    case EMBMDATA:
+    case EMBBADSLAVE:
+      return SdkError::PROTOCOL_ERROR;
+    default:
+      return SdkError::TRANSPORT_ERROR;
+  }
+#endif
+}
+
+SdkError CheckModbusCount(int rc, int expected) {
+  if (rc == expected) return SdkError::OK;
+  return ClassifyModbusFailure();
+}
+
+}  // namespace
+
 #ifdef _WIN32
 namespace {
 
@@ -277,17 +320,20 @@ int RS485Comm::WriteRegisters(uint16_t slave, int addr, int count,
   return modbus_write_registers(ctx_, addr, count, data);
 }
 
-bool RS485Comm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
-  if (!IsConnected() || slave == 0 || new_slave_id == 0 ||
-      new_slave_id > 0x3F || TargetSlaves(slave).empty())
-    return false;
-  if (slave == new_slave_id) return true;
-  if (!TargetSlaves(new_slave_id).empty()) return false;
+SdkError RS485Comm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || new_slave_id == 0 || new_slave_id > 0x3F ||
+      TargetSlaves(slave).empty())
+    return SdkError::INVALID_ARGUMENT;
+  if (slave == new_slave_id) return SdkError::OK;
+  if (!TargetSlaves(new_slave_id).empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   std::lock_guard<std::mutex> io_lock(io_mutex_);
-  if (WriteRegister(slave, kSlaveIdRegister, (new_slave_id << 8) | 1) != 1)
-    return false;
-  if (!WaitInputResult(new_slave_id, 0x1029)) return false;
+  SdkError error = CheckModbusCount(
+      WriteRegister(slave, kSlaveIdRegister, (new_slave_id << 8) | 1), 1);
+  if (error != SdkError::OK) return error;
+  error = WaitInputResult(new_slave_id, 0x1029);
+  if (error != SdkError::OK) return error;
   std::lock_guard<std::mutex> hands_lock(hands_mutex_);
   auto hand = hands_[slave];
   hands_.erase(slave);
@@ -299,7 +345,7 @@ bool RS485Comm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
   joint_modes_.erase(slave);
   tactile_open_hands_[new_slave_id] = tactile_open_hands_[slave];
   tactile_open_hands_.erase(slave);
-  return true;
+  return SdkError::OK;
 }
 
 bool RS485Comm::ProbeLite1Slave(int sid) {
@@ -321,7 +367,7 @@ bool RS485Comm::ProbeSlave(int sid, int attempt,
       WaitConnectionState([this, sid](uint16_t* value) {
         return ReadInputRegisters(sid, 0x1047, 1, value) == 1;
       }) &&
-      WaitInputResult(sid, 0x1026)) {
+      WaitInputResult(sid, 0x1026) == SdkError::OK) {
     return true;
   }
   return false;
@@ -458,13 +504,14 @@ DeviceInfo RS485Comm::GetDeviceInfo(uint16_t slave) {
   DeviceInfo info;
   if (!IsConnected()) return info;
   std::vector<uint8_t> bytes;
-  if (ReadInputRegistersBytes(slave, 0x100A, 8, &bytes))
+  if (ReadInputRegistersBytes(slave, 0x100A, 8, &bytes) == SdkError::OK)
     info.device_name = ParseDeviceName(bytes.data(), bytes.size());
-  if (ReadInputRegistersBytes(slave, 0x1000, 10, &bytes))
+  if (ReadInputRegistersBytes(slave, 0x1000, 10, &bytes) == SdkError::OK)
     info.serial_number = ParseAsciiSerialNumber(bytes.data(), bytes.size());
   auto version = [this, slave](int addr) -> std::string {
     std::vector<uint8_t> bytes;
-    if (!ReadInputRegistersBytes(slave, addr, 1, &bytes) || bytes.size() < 2)
+    if (ReadInputRegistersBytes(slave, addr, 1, &bytes) != SdkError::OK ||
+        bytes.size() < 2)
       return "N/A";
     return ParsePackedFirmwareVersion(
         static_cast<uint16_t>((bytes[0] << 8) | bytes[1]));
@@ -491,7 +538,7 @@ HandType RS485Comm::GetHandType(uint16_t slave) {
   if (!IsConnected()) return HandType::NONE;
 
   std::vector<uint8_t> bytes;
-  if (!ReadInputRegistersBytes(slave, 0x1012, 1, &bytes)) {
+  if (ReadInputRegistersBytes(slave, 0x1012, 1, &bytes) != SdkError::OK) {
     GHAND_LOG_ERROR("Failed to read hand type");
     return HandType::NONE;
   }
@@ -503,201 +550,253 @@ HandType RS485Comm::GetHandType(uint16_t slave) {
 
 // Motion control
 
-bool RS485Comm::MoveJoints(uint16_t slave,
-                           const std::vector<JointCommand>& joints,
-                           HandControlMode mode) {
+SdkError RS485Comm::MoveJoints(uint16_t slave,
+                               const std::vector<JointCommand>& joints,
+                               HandControlMode mode) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = MoveJoints(id, joints, mode) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = MoveJoints(id, joints, mode);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || joints.empty()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
+  if (joints.empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
   auto data = EncodeHandCommand(joints, mode, config_, joint_modes_[slave], true);
-  if (WriteRegisters(slave, config_.mode_register,
-                     static_cast<int>(data.size()),
-                     data.data()) != static_cast<int>(data.size()))
-    return false;
+  const SdkError error =
+      CheckModbusCount(WriteRegisters(slave, config_.mode_register,
+                                      static_cast<int>(data.size()),
+                                      data.data()),
+                       static_cast<int>(data.size()));
+  if (error != SdkError::OK) return error;
   hand_modes_[slave] = mode;
   for (const auto& joint : joints) {
     if (!config_.joint_limits.count(joint.id)) continue;
     joint_modes_[slave][joint.id] =
         static_cast<HandControlMode>(joint.control_mode);
   }
-  return true;
+  return SdkError::OK;
 }
 
-bool RS485Comm::SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) {
-  if (slave == 0 || TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || baudrate_gear > 5) return false;
+SdkError RS485Comm::SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty() || baudrate_gear > 5)
+    return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
-  if (WriteRegister(slave, kBaudrateConfigRegister, (baudrate_gear << 8) | 1) !=
-      1)
-    return false;
+  const SdkError error = CheckModbusCount(
+      WriteRegister(slave, kBaudrateConfigRegister, (baudrate_gear << 8) | 1),
+      1);
+  if (error != SdkError::OK) return error;
   return WaitInputResult(slave, 0x102A);
 }
 
-bool RS485Comm::Stop(uint16_t slave) {
+SdkError RS485Comm::Stop(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = Stop(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = Stop(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
-  if (WriteRegister(slave, config_.mode_register,
-                    0x0100 | static_cast<uint8_t>(hand_modes_[slave])) != 1)
-    return false;
+  SdkError error =
+      CheckModbusCount(WriteRegister(slave, config_.mode_register,
+                                     0x0100 |
+                                         static_cast<uint8_t>(
+                                             hand_modes_[slave])),
+                       1);
+  if (error != SdkError::OK) return error;
   for (JointId id : config_.valid_joints) {
     if (!config_.joint_limits.count(id)) continue;
     uint16_t address = 0;
-    if (!GetJointControlAddress(config_, id, &address)) return false;
+    if (!GetJointControlAddress(config_, id, &address)) {
+      return SdkError::CONFIG_ERROR;
+    }
     uint16_t value =
         0x0200 | static_cast<uint8_t>(joint_modes_[slave][id]);
-    if (WriteRegister(slave, address, value) != 1) return false;
+    error = CheckModbusCount(WriteRegister(slave, address, value), 1);
+    if (error != SdkError::OK) return error;
   }
-  return true;
+  return SdkError::OK;
 }
 
-bool RS485Comm::DisableHand(uint16_t slave) {
+SdkError RS485Comm::DisableHand(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = DisableHand(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = DisableHand(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
-  return WriteRegister(slave, config_.mode_register,
-                       static_cast<uint8_t>(hand_modes_[slave])) == 1;
+  return CheckModbusCount(
+      WriteRegister(slave, config_.mode_register,
+                    static_cast<uint8_t>(hand_modes_[slave])),
+      1);
 }
 
-bool RS485Comm::AccessParameters(uint16_t slave, int command_addr,
-                                 int parameter_addr,
-                                 std::vector<uint16_t>* values, bool write) {
-  if (!IsConnected() || slave == 0 || TargetSlaves(slave).empty() ||
-      config_.product_type != ProductType::GHand5 || !values || values->empty())
-    return false;
+SdkError RS485Comm::AccessParameters(uint16_t slave, int command_addr,
+                                     int parameter_addr,
+                                     std::vector<uint16_t>* values, bool write) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty() || !values || values->empty())
+    return SdkError::INVALID_ARGUMENT;
+  if (config_.product_type != ProductType::GHand5)
+    return SdkError::NOT_SUPPORTED;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   const int count = static_cast<int>(values->size());
   // PID command 0x0021 uses input mailbox 0x102B.
   const int mailbox_addr = command_addr + 0x100A;
   uint16_t baseline = 0;
-  if (ReadInputRegisters(slave, mailbox_addr, 1, &baseline) != 1) return false;
+  SdkError error = CheckModbusCount(
+      ReadInputRegisters(slave, mailbox_addr, 1, &baseline), 1);
+  if (error != SdkError::OK) return error;
   if (write) {
-    if (WriteRegisters(slave, parameter_addr, count, values->data()) != count)
-      return false;
+    error = CheckModbusCount(
+        WriteRegisters(slave, parameter_addr, count, values->data()), count);
+    if (error != SdkError::OK) return error;
     std::vector<uint16_t> readback(count);
-    if (ReadHoldingRegisters(slave, parameter_addr, count, readback.data()) !=
-            count ||
-        readback != *values)
-      return false;
+    error = CheckModbusCount(
+        ReadHoldingRegisters(slave, parameter_addr, count, readback.data()),
+        count);
+    if (error != SdkError::OK) return error;
+    if (readback != *values) return SdkError::PROTOCOL_ERROR;
   }
-  if (WriteRegister(slave, command_addr, write ? 1 : 2) != 1 ||
-      !WaitInputResult(slave, mailbox_addr, baseline))
-    return false;
-  if (write) return true;
+  error =
+      CheckModbusCount(WriteRegister(slave, command_addr, write ? 1 : 2), 1);
+  if (error != SdkError::OK) return error;
+  error = WaitInputResult(slave, mailbox_addr, baseline);
+  if (error != SdkError::OK) return error;
+  if (write) return SdkError::OK;
   std::vector<uint16_t> readback(count);
-  if (ReadHoldingRegisters(slave, parameter_addr, count, readback.data()) !=
-      count)
-    return false;
+  error = CheckModbusCount(
+      ReadHoldingRegisters(slave, parameter_addr, count, readback.data()),
+      count);
+  if (error != SdkError::OK) return error;
   *values = std::move(readback);
-  return true;
+  return SdkError::OK;
 }
 
-bool RS485Comm::GetPidParameters(uint16_t slave,
-                                 std::vector<uint16_t>* values) {
-  if (!values) return false;
+SdkError RS485Comm::GetPidParameters(uint16_t slave,
+                                     std::vector<uint16_t>* values) {
+  if (!values) return SdkError::INVALID_ARGUMENT;
   std::vector<uint16_t> parameters(39);
-  if (!AccessParameters(slave, 0x0021, 0x0315, &parameters, false))
-    return false;
+  const SdkError error =
+      AccessParameters(slave, 0x0021, 0x0315, &parameters, false);
+  if (error != SdkError::OK) return error;
   *values = std::move(parameters);
-  return true;
+  return SdkError::OK;
 }
 
-bool RS485Comm::SetPidParameters(uint16_t slave,
-                                 const std::vector<uint16_t>& values) {
-  if (values.size() != 39) return false;
+SdkError RS485Comm::SetPidParameters(uint16_t slave,
+                                     const std::vector<uint16_t>& values) {
+  if (values.size() != 39) return SdkError::INVALID_ARGUMENT;
   auto parameters = values;
   return AccessParameters(slave, 0x0021, 0x0315, &parameters, true);
 }
 
 // System operations
 
-bool RS485Comm::ClearFault(uint16_t slave) {
+SdkError RS485Comm::ClearFault(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = ClearFault(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = ClearFault(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
   uint16_t baseline = 0;
   int previous = -1;
   if (ReadInputRegisters(slave, 0x1027, 1, &baseline) == 1) previous = baseline;
-  if (WriteRegister(slave, kClearFaultRegister, 0x0001) != 1) return false;
+  const SdkError error =
+      CheckModbusCount(WriteRegister(slave, kClearFaultRegister, 0x0001), 1);
+  if (error != SdkError::OK) return error;
   return WaitInputResult(slave, 0x1027, previous);
 }
 
 // Tactile sensor
 
-bool RS485Comm::OpenTactile(uint16_t slave) {
-  if (TargetSlaves(slave).size() != 1 || slave == 0) return false;
-  if (!WriteTactileControl(slave, 1)) return false;
+SdkError RS485Comm::OpenTactile(uint16_t slave) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).size() != 1)
+    return SdkError::INVALID_ARGUMENT;
+  const SdkError error = WriteTactileControl(slave, 1);
+  if (error != SdkError::OK) return error;
   std::lock_guard<std::mutex> lock(hands_mutex_);
   tactile_open_hands_[slave] = true;
-  return true;
+  return SdkError::OK;
 }
 
-bool RS485Comm::CloseTactile(uint16_t slave) {
-  if (TargetSlaves(slave).size() != 1 || slave == 0) return false;
-  if (!WriteTactileControl(slave, 2)) return false;
+SdkError RS485Comm::CloseTactile(uint16_t slave) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).size() != 1)
+    return SdkError::INVALID_ARGUMENT;
+  const SdkError error = WriteTactileControl(slave, 2);
+  if (error != SdkError::OK) return error;
   std::lock_guard<std::mutex> lock(hands_mutex_);
   tactile_open_hands_[slave] = false;
-  return true;
+  return SdkError::OK;
 }
 
-bool RS485Comm::ZeroTactile(uint16_t slave) {
-  if (TargetSlaves(slave).size() != 1 || slave == 0) return false;
-  if (!WriteTactileControl(slave, 4)) return false;
-
-  return true;
+SdkError RS485Comm::ZeroTactile(uint16_t slave) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).size() != 1)
+    return SdkError::INVALID_ARGUMENT;
+  return WriteTactileControl(slave, 4);
 }
 
-bool RS485Comm::WriteTactileControl(uint16_t slave, uint16_t command) {
-  if (!IsConnected()) return false;
+SdkError RS485Comm::WriteTactileControl(uint16_t slave, uint16_t command) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
   int previous = -1;
   uint16_t baseline = 0;
   if (ReadInputRegisters(slave, 0x1028, 1, &baseline) == 1) previous = baseline;
-  if (WriteRegister(slave, config_.tactile_control_register, command) != 1)
-    return false;
+  const SdkError error = CheckModbusCount(
+      WriteRegister(slave, config_.tactile_control_register, command), 1);
+  if (error != SdkError::OK) return error;
   return WaitInputResult(slave, 0x1028, previous);
 }
 
-bool RS485Comm::WaitInputResult(uint16_t slave, int addr, int baseline) {
+SdkError RS485Comm::WaitInputResult(uint16_t slave, int addr, int baseline) {
   return WaitCommandMailbox(
       [this, addr, slave](uint16_t* value) {
         return ReadInputRegisters(slave, addr, 1, value) == 1;
@@ -707,19 +806,20 @@ bool RS485Comm::WaitInputResult(uint16_t slave, int addr, int baseline) {
 
 // Data retrieval
 
-bool RS485Comm::ReadInputRegistersBytes(uint16_t slave, int addr, int count,
-                                        std::vector<uint8_t>* bytes) {
-  if (!ctx_ || bytes == nullptr) return false;
+SdkError RS485Comm::ReadInputRegistersBytes(uint16_t slave, int addr, int count,
+                                            std::vector<uint8_t>* bytes) {
+  if (!ctx_) return SdkError::NOT_CONNECTED;
+  if (bytes == nullptr) return SdkError::INVALID_ARGUMENT;
 
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
   std::vector<uint16_t> regs(count);
-  int rc = ReadInputRegisters(slave, addr, count, regs.data());
-  if (rc != count) {
-    return false;
-  }
+  const SdkError error =
+      CheckModbusCount(ReadInputRegisters(slave, addr, count, regs.data()),
+                       count);
+  if (error != SdkError::OK) return error;
   *bytes = RegistersToBytes(regs);
-  return true;
+  return SdkError::OK;
 }
 
 std::vector<JointData> RS485Comm::GetJoints(uint16_t slave) {
@@ -889,7 +989,8 @@ void RS485Comm::PollLoop() {
         uint16_t slave = hand.slave_index;
         DeviceData feedback;
         HandRuntimeState machine = HandRuntimeState::INITIALIZED;
-        const bool state_read = GetHandStateMachine(slave, &machine);
+        const bool state_read =
+            GetHandStateMachine(slave, &machine) == SdkError::OK;
         // Fail-open: only a confirmed self-test suppresses feedback. A failed
         // state read must not drop otherwise valid joints/tactile data.
         const bool read_feedback =
@@ -928,15 +1029,17 @@ void RS485Comm::PollLoop() {
   }
 }
 
-bool RS485Comm::GetHandStateMachine(uint16_t slave, HandRuntimeState* state) {
-  if (slave == 0 || TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || state == nullptr) return false;
+SdkError RS485Comm::GetHandStateMachine(uint16_t slave,
+                                        HandRuntimeState* state) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty() || state == nullptr)
+    return SdkError::INVALID_ARGUMENT;
   std::vector<uint8_t> bytes;
-  if (!ReadInputRegistersBytes(slave, 0x1048, 1, &bytes) || bytes.size() < 2)
-    return false;
+  const SdkError error = ReadInputRegistersBytes(slave, 0x1048, 1, &bytes);
+  if (error != SdkError::OK) return error;
+  if (bytes.size() < 2) return SdkError::PROTOCOL_ERROR;
   *state = static_cast<HandRuntimeState>(bytes[1]);
-  return true;
+  return SdkError::OK;
 }
 
 std::vector<ConnectedHand> RS485Comm::GetConnectedHands() {

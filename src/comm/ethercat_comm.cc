@@ -212,10 +212,11 @@ std::map<std::string, std::string> EtherCATComm::SearchAdapters() {
   return adapter_names;
 }
 
-bool EtherCATComm::SetSlaveId(uint16_t slave, uint8_t slave_id) {
+SdkError EtherCATComm::SetSlaveId(uint16_t slave, uint8_t slave_id) {
+  (void)slave;
   (void)slave_id;
   GHAND_LOG_WARNING("SetSlaveId is not supported on EtherCAT");
-  return false;
+  return SdkError::NOT_SUPPORTED;
 }
 
 void EtherCATComm::UpdateConfig(const ProductConfig& config) {
@@ -228,10 +229,12 @@ void EtherCATComm::UpdateConfig(const ProductConfig& config) {
   hand_modes_.clear();
 }
 
-bool EtherCATComm::SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) {
+SdkError EtherCATComm::SetBaudrateConfig(uint16_t slave,
+                                         uint8_t baudrate_gear) {
+  (void)slave;
   (void)baudrate_gear;
   GHAND_LOG_WARNING("SetBaudrateConfig is not supported on EtherCAT");
-  return false;
+  return SdkError::NOT_SUPPORTED;
 }
 
 int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
@@ -449,16 +452,17 @@ int EtherCATComm::SDOWrite(std::uint16_t slave, std::uint16_t index,
   return result;
 }
 
-int EtherCATComm::SendRxPDO(uint16 slave, uint16 pdo_index, uint32 data_size,
-                            uint8* data) {
+SdkError EtherCATComm::SendRxPDO(uint16 slave, uint16 pdo_index,
+                                 uint32 data_size, uint8* data) {
   (void)pdo_index;
-  if (!data || data_size <= 0 || slave <= 0 || slave > soem_->ctx.slavecount) {
-    return -1;
+  if (!data || data_size <= 0 || slave <= 0 ||
+      slave > soem_->ctx.slavecount) {
+    return SdkError::INVALID_ARGUMENT;
   }
 
   if (soem_->ctx.slavelist[slave].Obytes < data_size ||
       data_size > sizeof(rxpdo_buffer_)) {
-    return -1;
+    return SdkError::CONFIG_ERROR;
   }
 
   std::lock_guard<std::mutex> lock(rt_context_mutex_);
@@ -476,7 +480,7 @@ int EtherCATComm::SendRxPDO(uint16 slave, uint16 pdo_index, uint32 data_size,
     rxpdo_size_ = data_size;
   }
 
-  return 1;
+  return SdkError::OK;
 }
 
 uint8_t* EtherCATComm::ReadTxPDO(uint16 slave) {
@@ -1068,43 +1072,56 @@ HandType EtherCATComm::GetHandType(uint16_t slave) {
   return HandType::NONE;
 }
 
-bool EtherCATComm::MoveJoints(uint16_t slave,
-                              const std::vector<JointCommand>& joints,
-                              HandControlMode mode) {
+SdkError EtherCATComm::MoveJoints(uint16_t slave,
+                                  const std::vector<JointCommand>& joints,
+                                  HandControlMode mode) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = MoveJoints(id, joints, mode) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = MoveJoints(id, joints, mode);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || joints.empty()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
+  if (joints.empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> lock(command_mutex_);
   auto commands = joint_commands_[slave];
   for (auto joint : joints) {
-    if (!config_.joint_limits.count(joint.id)) return false;
+    if (!config_.joint_limits.count(joint.id))
+      return SdkError::INVALID_ARGUMENT;
     commands[joint.id] = joint;
   }
   auto bytes = EncodeEthercatCommand(config_, mode, true, commands);
-  if (SendRxPDO(slave, ECT_SDO_RXPDOASSIGN, static_cast<uint32_t>(bytes.size()),
-                bytes.data()) <= 0)
-    return false;
+  const SdkError error =
+      SendRxPDO(slave, ECT_SDO_RXPDOASSIGN, static_cast<uint32_t>(bytes.size()),
+                bytes.data());
+  if (error != SdkError::OK) return error;
   joint_commands_[slave] = std::move(commands);
   hand_modes_[slave] = mode;
-  return true;
+  return SdkError::OK;
 }
 
-bool EtherCATComm::Stop(uint16_t slave) {
+SdkError EtherCATComm::Stop(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = Stop(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = Stop(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> lock(command_mutex_);
   for (JointId id : ControlledJoints(config_)) {
     auto& joint = joint_commands_[slave][id];
@@ -1113,72 +1130,101 @@ bool EtherCATComm::Stop(uint16_t slave) {
   auto bytes = EncodeEthercatCommand(config_, hand_modes_[slave], true,
                                      joint_commands_[slave]);
   return SendRxPDO(slave, ECT_SDO_RXPDOASSIGN,
-                   static_cast<uint32_t>(bytes.size()), bytes.data()) > 0;
+                   static_cast<uint32_t>(bytes.size()), bytes.data());
 }
 
-bool EtherCATComm::DisableHand(uint16_t slave) {
+SdkError EtherCATComm::DisableHand(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = DisableHand(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = DisableHand(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> lock(command_mutex_);
   auto bytes = EncodeEthercatCommand(config_, hand_modes_[slave], false,
                                      joint_commands_[slave]);
   return SendRxPDO(slave, ECT_SDO_RXPDOASSIGN,
-                   static_cast<uint32_t>(bytes.size()), bytes.data()) > 0;
+                   static_cast<uint32_t>(bytes.size()), bytes.data());
 }
 
-bool EtherCATComm::ClearFault(uint16_t slave) {
+SdkError EtherCATComm::ClearFault(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = ClearFault(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = ClearFault(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  return IsConnected() && ExecuteSdoCommand(slave, kSdoFaultClear, 1);
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
+  return ExecuteSdoCommand(slave, kSdoFaultClear, 1);
 }
 
-bool EtherCATComm::OpenTactile(uint16_t slave) {
+SdkError EtherCATComm::OpenTactile(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = OpenTactile(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = OpenTactile(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  return IsConnected() && ExecuteSdoCommand(slave, kSdoTactileControl, 1);
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
+  return ExecuteSdoCommand(slave, kSdoTactileControl, 1);
 }
 
-bool EtherCATComm::CloseTactile(uint16_t slave) {
+SdkError EtherCATComm::CloseTactile(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = CloseTactile(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = CloseTactile(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  return IsConnected() && ExecuteSdoCommand(slave, kSdoTactileControl, 2);
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
+  return ExecuteSdoCommand(slave, kSdoTactileControl, 2);
 }
 
-bool EtherCATComm::ZeroTactile(uint16_t slave) {
+SdkError EtherCATComm::ZeroTactile(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = ZeroTactile(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = ZeroTactile(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  return IsConnected() && ExecuteSdoCommand(slave, kSdoTactileControl, 4);
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
+  return ExecuteSdoCommand(slave, kSdoTactileControl, 4);
 }
 
 // PDO parsing helper functions
@@ -1447,12 +1493,13 @@ bool EtherCATComm::QueryFirmwareUpdateResults(FirmwareUpdateResults* results) {
   return ok;
 }
 
-bool EtherCATComm::ExecuteSdoCommand(uint16_t slave, uint16_t index,
-                                     uint8_t command, uint8_t command_subindex,
-                                     uint8_t state_subindex,
-                                     uint8_t result_subindex) {
+SdkError EtherCATComm::ExecuteSdoCommand(uint16_t slave, uint16_t index,
+                                         uint8_t command,
+                                         uint8_t command_subindex,
+                                         uint8_t state_subindex,
+                                         uint8_t result_subindex) {
   if (SDOWrite(slave, index, command_subindex, 1, &command, EC_TIMEOUTRXM) <= 0)
-    return false;
+    return SdkError::TRANSPORT_ERROR;
   std::this_thread::sleep_for(std::chrono::milliseconds(kSdoWriteSettleMs));
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
   while (std::chrono::steady_clock::now() < deadline) {
@@ -1460,99 +1507,106 @@ bool EtherCATComm::ExecuteSdoCommand(uint16_t slave, uint16_t index,
     int size = 1;
     if (SDORead(slave, index, state_subindex, &size, &state, EC_TIMEOUTRXM) <=
         0)
-      return false;
+      return SdkError::TRANSPORT_ERROR;
     if (state == 0) {
       size = 1;
       if (SDORead(slave, index, result_subindex, &size, &result,
                   EC_TIMEOUTRXM) <= 0)
-        return false;
-      if (result) return result == 1;
+        return SdkError::TRANSPORT_ERROR;
+      if (result) {
+        return result == 1 ? SdkError::OK : SdkError::DEVICE_REJECTED;
+      }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  return false;
+  return SdkError::TIMEOUT;
 }
 
-bool EtherCATComm::GetHandStateMachine(uint16_t slave,
-                                       HandRuntimeState* state) {
-  if (slave == 0 || TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || !state) return false;
+SdkError EtherCATComm::GetHandStateMachine(uint16_t slave,
+                                           HandRuntimeState* state) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty() || !state)
+    return SdkError::INVALID_ARGUMENT;
   uint8_t value = 0;
   int size = 1;
-  if (SDORead(slave, kSdoRuntimeState, 0, &size, &value, EC_TIMEOUTRXM) <= 0 ||
-      size != 1) {
-    return false;
+  if (SDORead(slave, kSdoRuntimeState, 0, &size, &value, EC_TIMEOUTRXM) <= 0) {
+    return SdkError::TRANSPORT_ERROR;
   }
+  if (size != 1) return SdkError::PROTOCOL_ERROR;
   *state = static_cast<HandRuntimeState>(value);
-  return true;
+  return SdkError::OK;
 }
 
-bool EtherCATComm::WriteSdoParameters(uint16_t slave, uint16_t index,
-                                      const std::vector<uint8_t>& bytes) {
+SdkError EtherCATComm::WriteSdoParameters(uint16_t slave, uint16_t index,
+                                          const std::vector<uint8_t>& bytes) {
   auto payload = bytes;
   if (SDOWrite(slave, index, 1, static_cast<int>(payload.size()),
                payload.data(), EC_TIMEOUTRXM) <= 0)
-    return false;
+    return SdkError::TRANSPORT_ERROR;
   std::vector<uint8_t> readback(bytes.size());
   int size = static_cast<int>(readback.size());
-  if (SDORead(slave, index, 1, &size, readback.data(), EC_TIMEOUTRXM) <= 0 ||
-      size != static_cast<int>(bytes.size()) || readback != bytes)
-    return false;
+  if (SDORead(slave, index, 1, &size, readback.data(), EC_TIMEOUTRXM) <= 0)
+    return SdkError::TRANSPORT_ERROR;
+  if (size != static_cast<int>(bytes.size()) || readback != bytes)
+    return SdkError::PROTOCOL_ERROR;
   return ExecuteSdoCommand(slave, index, 0xA1, 2, 3, 4);
 }
 
-bool EtherCATComm::GetStallTolerances(uint16_t slave,
-                                      std::map<JointId, uint8_t>* values) {
-  if (slave == 0 || TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || !values) return false;
-  if (!ExecuteSdoCommand(slave, 0x2003, 0xA2, 2, 3, 4)) return false;
+SdkError EtherCATComm::GetStallTolerances(uint16_t slave,
+                                          std::map<JointId, uint8_t>* values) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty() || !values)
+    return SdkError::INVALID_ARGUMENT;
+  SdkError error = ExecuteSdoCommand(slave, 0x2003, 0xA2, 2, 3, 4);
+  if (error != SdkError::OK) return error;
   uint8_t bytes[13] = {};
   int size = 13;
-  if (SDORead(slave, 0x2003, 1, &size, bytes, EC_TIMEOUTRXM) <= 0 || size != 13)
-    return false;
+  if (SDORead(slave, 0x2003, 1, &size, bytes, EC_TIMEOUTRXM) <= 0)
+    return SdkError::TRANSPORT_ERROR;
+  if (size != 13) return SdkError::PROTOCOL_ERROR;
   values->clear();
   for (size_t i = 0; i < kStallToleranceJoints.size(); ++i)
     (*values)[kStallToleranceJoints[i]] = bytes[i];
-  return true;
+  return SdkError::OK;
 }
 
-bool EtherCATComm::SetStallTolerances(
+SdkError EtherCATComm::SetStallTolerances(
     uint16_t slave, const std::map<JointId, uint8_t>& values) {
-  if (slave == 0 || TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || values.size() != 13) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty() || values.size() != 13)
+    return SdkError::INVALID_ARGUMENT;
   std::vector<uint8_t> bytes;
   for (JointId id : kStallToleranceJoints) {
     auto it = values.find(id);
-    if (it == values.end()) return false;
+    if (it == values.end()) return SdkError::INVALID_ARGUMENT;
     bytes.push_back(it->second);
   }
   return WriteSdoParameters(slave, 0x2003, bytes);
 }
 
-bool EtherCATComm::GetPidParameters(uint16_t slave,
-                                    std::vector<uint16_t>* values) {
-  if (slave == 0 || TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || !values) return false;
-  if (!ExecuteSdoCommand(slave, 0x2008, 0xA2, 2, 3, 4)) return false;
+SdkError EtherCATComm::GetPidParameters(uint16_t slave,
+                                        std::vector<uint16_t>* values) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty() || !values)
+    return SdkError::INVALID_ARGUMENT;
+  SdkError error = ExecuteSdoCommand(slave, 0x2008, 0xA2, 2, 3, 4);
+  if (error != SdkError::OK) return error;
   uint8_t bytes[78] = {};
   int size = 78;
-  if (SDORead(slave, 0x2008, 1, &size, bytes, EC_TIMEOUTRXM) <= 0 || size != 78)
-    return false;
+  if (SDORead(slave, 0x2008, 1, &size, bytes, EC_TIMEOUTRXM) <= 0)
+    return SdkError::TRANSPORT_ERROR;
+  if (size != 78) return SdkError::PROTOCOL_ERROR;
   values->clear();
   for (size_t i = 0; i < 78; i += 2)
     values->push_back(static_cast<uint16_t>(bytes[i] | (bytes[i + 1] << 8)));
-  return true;
+  return SdkError::OK;
 }
 
-bool EtherCATComm::SetPidParameters(uint16_t slave,
-                                    const std::vector<uint16_t>& values) {
-  if (slave == 0 || TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || values.size() != 39) return false;
+SdkError EtherCATComm::SetPidParameters(uint16_t slave,
+                                        const std::vector<uint16_t>& values) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty() || values.size() != 39)
+    return SdkError::INVALID_ARGUMENT;
   std::vector<uint8_t> bytes;
   for (uint16_t value : values) {
     bytes.push_back(static_cast<uint8_t>(value));

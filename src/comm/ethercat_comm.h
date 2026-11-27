@@ -64,31 +64,33 @@ class EtherCATComm : public IComm {
   bool IsConnected() const override { return is_connected_; }
   std::map<std::string, std::string> SearchAdapters() override;
   void UpdateConfig(const ProductConfig& config) override;
-  bool SetSlaveId(uint16_t slave, uint8_t slave_id) override;
-  bool SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) override;
+  SdkError SetSlaveId(uint16_t slave, uint8_t slave_id) override;
+  SdkError SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) override;
   std::vector<ConnectedHand> GetConnectedHands() override;
 
   DeviceInfo GetDeviceInfo(uint16_t slave) override;
   HandType GetHandType(uint16_t slave) override;
 
-  bool MoveJoints(uint16_t slave, const std::vector<JointCommand>& joints,
-                  HandControlMode mode) override;
-  bool Stop(uint16_t slave) override;
-  bool DisableHand(uint16_t slave) override;
-  bool GetHandStateMachine(uint16_t slave, HandRuntimeState* state) override;
-  bool GetStallTolerances(uint16_t slave,
-                          std::map<JointId, uint8_t>* values) override;
-  bool SetStallTolerances(uint16_t slave,
-                          const std::map<JointId, uint8_t>& values) override;
-  bool GetPidParameters(uint16_t slave, std::vector<uint16_t>* values) override;
-  bool SetPidParameters(uint16_t slave,
-                        const std::vector<uint16_t>& values) override;
+  SdkError MoveJoints(uint16_t slave, const std::vector<JointCommand>& joints,
+                      HandControlMode mode) override;
+  SdkError Stop(uint16_t slave) override;
+  SdkError DisableHand(uint16_t slave) override;
+  SdkError GetHandStateMachine(uint16_t slave,
+                               HandRuntimeState* state) override;
+  SdkError GetStallTolerances(uint16_t slave,
+                              std::map<JointId, uint8_t>* values) override;
+  SdkError SetStallTolerances(
+      uint16_t slave, const std::map<JointId, uint8_t>& values) override;
+  SdkError GetPidParameters(uint16_t slave,
+                            std::vector<uint16_t>* values) override;
+  SdkError SetPidParameters(uint16_t slave,
+                            const std::vector<uint16_t>& values) override;
 
-  bool ClearFault(uint16_t slave) override;
+  SdkError ClearFault(uint16_t slave) override;
 
-  bool OpenTactile(uint16_t slave) override;
-  bool CloseTactile(uint16_t slave) override;
-  bool ZeroTactile(uint16_t slave) override;
+  SdkError OpenTactile(uint16_t slave) override;
+  SdkError CloseTactile(uint16_t slave) override;
+  SdkError ZeroTactile(uint16_t slave) override;
 
   void SetJointsCallback(JointsCallback cb) override;
   void SetHandStateCallback(HandStateCallback cb) override;
@@ -105,8 +107,8 @@ class EtherCATComm : public IComm {
   int SDOWrite(std::uint16_t slave, std::uint16_t index, std::uint8_t subindex,
                int size, void* data, int timeout);
 
-  int SendRxPDO(uint16_t slave_id, uint16_t pdo_index, uint32_t data_size,
-                uint8_t* data);
+  SdkError SendRxPDO(uint16_t slave_id, uint16_t pdo_index,
+                     uint32_t data_size, uint8_t* data);
 
   uint8_t* ReadTxPDO(uint16_t slave);
 
@@ -158,12 +160,12 @@ class EtherCATComm : public IComm {
   std::vector<std::vector<uint8_t>> rxpdo_buffers_;
   std::vector<size_t> rxpdo_sizes_;
   std::mutex command_mutex_;
-  bool ExecuteSdoCommand(uint16_t slave, uint16_t index, uint8_t command,
-                         uint8_t command_subindex = 1,
-                         uint8_t state_subindex = 2,
-                         uint8_t result_subindex = 3);
-  bool WriteSdoParameters(uint16_t slave, uint16_t index,
-                          const std::vector<uint8_t>& bytes);
+  SdkError ExecuteSdoCommand(uint16_t slave, uint16_t index, uint8_t command,
+                             uint8_t command_subindex = 1,
+                             uint8_t state_subindex = 2,
+                             uint8_t result_subindex = 3);
+  SdkError WriteSdoParameters(uint16_t slave, uint16_t index,
+                              const std::vector<uint8_t>& bytes);
 
   // SOEM's FoE hook does not receive an instance or context.
   static EtherCATComm* foe_instance_;

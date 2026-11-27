@@ -65,9 +65,9 @@ class IComm {
   virtual bool IsConnected() const = 0;
   virtual std::map<std::string, std::string> SearchAdapters() = 0;
   virtual void UpdateConfig(const ProductConfig& config) = 0;
-  virtual bool SetSlaveId(uint16_t slave_index, uint8_t new_slave_id) = 0;
-  virtual bool SetBaudrateConfig(uint16_t slave_index,
-                                 uint8_t baudrate_gear) = 0;
+  virtual SdkError SetSlaveId(uint16_t slave_index, uint8_t new_slave_id) = 0;
+  virtual SdkError SetBaudrateConfig(uint16_t slave_index,
+                                     uint8_t baudrate_gear) = 0;
   // Device info
   virtual DeviceInfo GetDeviceInfo(uint16_t slave_index) = 0;
   virtual HandType GetHandType(uint16_t slave_index) = 0;
@@ -78,45 +78,50 @@ class IComm {
 
   // slave_index == 0 acts on every enumerated hand using individually
   // addressed operations. Reads require one nonzero hand identifier.
-  virtual bool MoveJoints(uint16_t slave_index,
-                          const std::vector<JointCommand>& joints,
-                          HandControlMode mode) = 0;
-  virtual bool Stop(uint16_t slave_index) = 0;
+  // Command methods report OK on success, or the classified failure:
+  // NOT_CONNECTED, INVALID_ARGUMENT, NOT_SUPPORTED, TIMEOUT,
+  // TRANSPORT_ERROR, PROTOCOL_ERROR, CONFIG_ERROR or DEVICE_REJECTED.
+  virtual SdkError MoveJoints(uint16_t slave_index,
+                              const std::vector<JointCommand>& joints,
+                              HandControlMode mode) = 0;
+  virtual SdkError Stop(uint16_t slave_index) = 0;
 
-  virtual bool DisableHand(uint16_t slave_index) { return false; }
-
-  virtual bool GetHandStateMachine(uint16_t slave_index,
-                                   HandRuntimeState* value) {
-    return false;
+  virtual SdkError DisableHand(uint16_t slave_index) {
+    return SdkError::NOT_SUPPORTED;
   }
 
-  virtual bool GetStallTolerances(uint16_t slave_index,
-                                  std::map<JointId, uint8_t>* value) {
-    return false;
+  virtual SdkError GetHandStateMachine(uint16_t slave_index,
+                                       HandRuntimeState* value) {
+    return SdkError::NOT_SUPPORTED;
   }
 
-  virtual bool SetStallTolerances(uint16_t slave_index,
-                                  const std::map<JointId, uint8_t>& values) {
-    return false;
+  virtual SdkError GetStallTolerances(uint16_t slave_index,
+                                      std::map<JointId, uint8_t>* value) {
+    return SdkError::NOT_SUPPORTED;
   }
 
-  virtual bool GetPidParameters(uint16_t slave_index,
-                                std::vector<uint16_t>* value) {
-    return false;
+  virtual SdkError SetStallTolerances(
+      uint16_t slave_index, const std::map<JointId, uint8_t>& values) {
+    return SdkError::NOT_SUPPORTED;
   }
 
-  virtual bool SetPidParameters(uint16_t slave_index,
-                                const std::vector<uint16_t>& values) {
-    return false;
+  virtual SdkError GetPidParameters(uint16_t slave_index,
+                                    std::vector<uint16_t>* value) {
+    return SdkError::NOT_SUPPORTED;
+  }
+
+  virtual SdkError SetPidParameters(uint16_t slave_index,
+                                    const std::vector<uint16_t>& values) {
+    return SdkError::NOT_SUPPORTED;
   }
 
   // System operations
-  virtual bool ClearFault(uint16_t slave_index) = 0;
+  virtual SdkError ClearFault(uint16_t slave_index) = 0;
 
   // Tactile sensor
-  virtual bool OpenTactile(uint16_t slave_index) = 0;
-  virtual bool CloseTactile(uint16_t slave_index) = 0;
-  virtual bool ZeroTactile(uint16_t slave_index) = 0;
+  virtual SdkError OpenTactile(uint16_t slave_index) = 0;
+  virtual SdkError CloseTactile(uint16_t slave_index) = 0;
+  virtual SdkError ZeroTactile(uint16_t slave_index) = 0;
 
   // Data callbacks
   virtual void SetJointsCallback(JointsCallback cb) = 0;
@@ -130,8 +135,11 @@ class IComm {
 
  protected:
   // Shared device workflows, independent of wire encoding.
-  static bool WaitCommandMailbox(const std::function<bool(uint16_t*)>& read,
-                          int baseline = -1, int timeout_ms = 2000) {
+  // A terminal non-success mailbox value is a device rejection; never reaching
+  // a terminal value means the status could not be read in time.
+  static SdkError WaitCommandMailbox(
+      const std::function<bool(uint16_t*)>& read, int baseline = -1,
+      int timeout_ms = 2000) {
     auto start = std::chrono::steady_clock::now();
     bool busy_seen = false;
     while (std::chrono::steady_clock::now() - start <
@@ -143,12 +151,12 @@ class IComm {
         if (terminal && (busy_seen || value != baseline ||
                          std::chrono::steady_clock::now() - start >=
                              std::chrono::milliseconds(300))) {
-          return value == 0x0100;
+          return value == 0x0100 ? SdkError::OK : SdkError::DEVICE_REJECTED;
         }
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    return false;
+    return SdkError::TIMEOUT;
   }
 
   static bool WaitConnectionState(const std::function<bool(uint16_t*)>& read) {

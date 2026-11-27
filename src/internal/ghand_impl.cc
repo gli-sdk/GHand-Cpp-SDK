@@ -319,8 +319,9 @@ Result GHandImpl::SetSlaveId(uint16_t slave_index, uint8_t new_slave_id) {
     GHAND_LOG_ERROR("Cannot set slave ID: device not connected");
     return {SdkError::NOT_CONNECTED, "device is not connected"};
   }
-  if (!comm_->SetSlaveId(slave_index, new_slave_id)) {
-    return {SdkError::DEVICE_REJECTED, "device rejected slave ID change"};
+  const SdkError error = comm_->SetSlaveId(slave_index, new_slave_id);
+  if (error != SdkError::OK) {
+    return {error, "slave ID change failed"};
   }
   callback_manager_->RenameHand(slave_index, new_slave_id);
   return {};
@@ -337,9 +338,10 @@ Result GHandImpl::SetBaudrateConfig(uint16_t slave_index,
     GHAND_LOG_ERROR("Cannot set baudrate config: device not connected");
     return {SdkError::NOT_CONNECTED, "device is not connected"};
   }
-  if (!comm_->SetBaudrateConfig(slave_index, static_cast<uint8_t>(baud_rate))) {
-    return {SdkError::DEVICE_REJECTED,
-            "device rejected baudrate configuration"};
+  const SdkError error =
+      comm_->SetBaudrateConfig(slave_index, static_cast<uint8_t>(baud_rate));
+  if (error != SdkError::OK) {
+    return {error, "baudrate configuration failed"};
   }
   return {};
 }
@@ -355,9 +357,10 @@ Result GHandImpl::SetBaudrateConfig(uint16_t slave_index,
     GHAND_LOG_ERROR("Cannot set baudrate config: device not connected");
     return {SdkError::NOT_CONNECTED, "device is not connected"};
   }
-  if (!comm_->SetBaudrateConfig(slave_index, static_cast<uint8_t>(timing))) {
-    return {SdkError::DEVICE_REJECTED,
-            "device rejected baudrate configuration"};
+  const SdkError error =
+      comm_->SetBaudrateConfig(slave_index, static_cast<uint8_t>(timing));
+  if (error != SdkError::OK) {
+    return {error, "baudrate configuration failed"};
   }
   return {};
 }
@@ -485,46 +488,44 @@ Result GHandImpl::MoveJoints(uint16_t slave_index,
             "joint command list contains no controllable joints"};
   }
 
-  if (!comm_->MoveJoints(slave_index, ordered_joints, mode))
-    return {SdkError::TRANSPORT_ERROR, "move joints command failed"};
+  const SdkError error = comm_->MoveJoints(slave_index, ordered_joints, mode);
+  if (error != SdkError::OK)
+    return {error, "move joints command failed"};
   return {};
 }
 
 Result GHandImpl::Stop(uint16_t slave_index) {
   if (!IsConnected())
     return {SdkError::NOT_CONNECTED, "device is not connected"};
-  if (!comm_->Stop(slave_index))
-    return {SdkError::TRANSPORT_ERROR, "stop command failed"};
+  const SdkError error = comm_->Stop(slave_index);
+  if (error != SdkError::OK) return {error, "stop command failed"};
   return {};
 }
 
 Result GHandImpl::ClearFault(uint16_t slave_index) {
   GHAND_LOG_INFO("op=clear_fault comm=" << ToString(comm_type_));
-  bool result = comm_->ClearFault(slave_index);
+  const SdkError error = comm_->ClearFault(slave_index);
   GHAND_LOG_INFO("op=clear_fault comm=" << ToString(comm_type_) << " result="
-                                        << (result ? "ok" : "failed"));
-  if (!result) return {SdkError::DEVICE_REJECTED, "clear fault failed"};
+                                        << ToString(error));
+  if (error != SdkError::OK) return {error, "clear fault failed"};
   return {};
 }
 
 Result GHandImpl::OpenTactile(uint16_t slave_index) {
-  if (!comm_->OpenTactile(slave_index)) {
-    return {SdkError::DEVICE_REJECTED, "open tactile failed"};
-  }
+  const SdkError error = comm_->OpenTactile(slave_index);
+  if (error != SdkError::OK) return {error, "open tactile failed"};
   return {};
 }
 
 Result GHandImpl::CloseTactile(uint16_t slave_index) {
-  if (!comm_->CloseTactile(slave_index)) {
-    return {SdkError::DEVICE_REJECTED, "close tactile failed"};
-  }
+  const SdkError error = comm_->CloseTactile(slave_index);
+  if (error != SdkError::OK) return {error, "close tactile failed"};
   return {};
 }
 
 Result GHandImpl::ZeroTactile(uint16_t slave_index) {
-  if (!comm_->ZeroTactile(slave_index)) {
-    return {SdkError::DEVICE_REJECTED, "zero tactile failed"};
-  }
+  const SdkError error = comm_->ZeroTactile(slave_index);
+  if (error != SdkError::OK) return {error, "zero tactile failed"};
   return {};
 }
 
@@ -679,8 +680,8 @@ void GHandImpl::ClampJointAngle(JointCommand& joint) {
 Result GHandImpl::DisableHand(uint16_t slave_index) {
   if (!IsConnected())
     return {SdkError::NOT_CONNECTED, "device is not connected"};
-  if (!comm_->DisableHand(slave_index))
-    return {SdkError::DEVICE_REJECTED, "DisableHand failed"};
+  const SdkError error = comm_->DisableHand(slave_index);
+  if (error != SdkError::OK) return {error, "disable hand failed"};
   return {};
 }
 
@@ -691,8 +692,9 @@ ResultOf<HandRuntimeState> GHandImpl::GetHandStateMachine(
   if (slave_index == 0)
     return {SdkError::INVALID_ARGUMENT, "one hand must be selected"};
   HandRuntimeState value{};
-  if (!comm_->GetHandStateMachine(slave_index, &value))
-    return {SdkError::DEVICE_REJECTED, "GetHandStateMachine failed"};
+  const SdkError error = comm_->GetHandStateMachine(slave_index, &value);
+  if (error != SdkError::OK)
+    return {error, "get hand state machine failed"};
   return value;
 }
 
@@ -707,8 +709,9 @@ ResultOf<std::map<JointId, uint8_t>> GHandImpl::GetStallTolerances(
   if (comm_type_ != CommType::ETHERCAT)
     return {SdkError::NOT_SUPPORTED, "parameter access requires EtherCAT"};
   std::map<JointId, uint8_t> value{};
-  if (!comm_->GetStallTolerances(slave_index, &value))
-    return {SdkError::DEVICE_REJECTED, "GetStallTolerances failed"};
+  const SdkError error = comm_->GetStallTolerances(slave_index, &value);
+  if (error != SdkError::OK)
+    return {error, "get stall tolerances failed"};
   return value;
 }
 
@@ -722,8 +725,9 @@ Result GHandImpl::SetStallTolerances(uint16_t slave_index,
     return {SdkError::INVALID_ARGUMENT, "one hand must be selected"};
   if (comm_type_ != CommType::ETHERCAT)
     return {SdkError::NOT_SUPPORTED, "parameter access requires EtherCAT"};
-  if (!comm_->SetStallTolerances(slave_index, values))
-    return {SdkError::DEVICE_REJECTED, "SetStallTolerances failed"};
+  const SdkError error = comm_->SetStallTolerances(slave_index, values);
+  if (error != SdkError::OK)
+    return {error, "set stall tolerances failed"};
   return {};
 }
 
@@ -740,8 +744,9 @@ ResultOf<std::vector<uint16_t>> GHandImpl::GetPidParameters(
     return {SdkError::NOT_SUPPORTED,
             "parameter access requires GHand5 or EtherCAT"};
   std::vector<uint16_t> value{};
-  if (!comm_->GetPidParameters(slave_index, &value))
-    return {SdkError::DEVICE_REJECTED, "GetPidParameters failed"};
+  const SdkError error = comm_->GetPidParameters(slave_index, &value);
+  if (error != SdkError::OK)
+    return {error, "get PID parameters failed"};
   return value;
 }
 
@@ -757,8 +762,9 @@ Result GHandImpl::SetPidParameters(uint16_t slave_index,
       config_.product_type != ProductType::GHand5)
     return {SdkError::NOT_SUPPORTED,
             "parameter access requires GHand5 or EtherCAT"};
-  if (!comm_->SetPidParameters(slave_index, values))
-    return {SdkError::DEVICE_REJECTED, "SetPidParameters failed"};
+  const SdkError error = comm_->SetPidParameters(slave_index, values);
+  if (error != SdkError::OK)
+    return {error, "set PID parameters failed"};
   return {};
 }
 

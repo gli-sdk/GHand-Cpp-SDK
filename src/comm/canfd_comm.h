@@ -44,27 +44,29 @@ class CANFDComm : public IComm {
   bool IsConnected() const override { return connected_.load(); }
   std::map<std::string, std::string> SearchAdapters() override;
   void UpdateConfig(const ProductConfig& config) override;
-  bool SetSlaveId(uint16_t slave, uint8_t new_slave_id) override;
-  bool SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) override;
+  SdkError SetSlaveId(uint16_t slave, uint8_t new_slave_id) override;
+  SdkError SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) override;
   std::vector<ConnectedHand> GetConnectedHands() override;
 
   DeviceInfo GetDeviceInfo(uint16_t slave) override;
   HandType GetHandType(uint16_t slave) override;
 
-  bool MoveJoints(uint16_t slave, const std::vector<JointCommand>& joints,
-                  HandControlMode mode) override;
-  bool Stop(uint16_t slave) override;
-  bool DisableHand(uint16_t slave) override;
-  bool GetHandStateMachine(uint16_t slave, HandRuntimeState* state) override;
-  bool GetPidParameters(uint16_t slave, std::vector<uint16_t>* values) override;
-  bool SetPidParameters(uint16_t slave,
-                        const std::vector<uint16_t>& values) override;
+  SdkError MoveJoints(uint16_t slave, const std::vector<JointCommand>& joints,
+                      HandControlMode mode) override;
+  SdkError Stop(uint16_t slave) override;
+  SdkError DisableHand(uint16_t slave) override;
+  SdkError GetHandStateMachine(uint16_t slave,
+                               HandRuntimeState* state) override;
+  SdkError GetPidParameters(uint16_t slave,
+                            std::vector<uint16_t>* values) override;
+  SdkError SetPidParameters(uint16_t slave,
+                            const std::vector<uint16_t>& values) override;
 
-  bool ClearFault(uint16_t slave) override;
+  SdkError ClearFault(uint16_t slave) override;
 
-  bool OpenTactile(uint16_t slave) override;
-  bool CloseTactile(uint16_t slave) override;
-  bool ZeroTactile(uint16_t slave) override;
+  SdkError OpenTactile(uint16_t slave) override;
+  SdkError CloseTactile(uint16_t slave) override;
+  SdkError ZeroTactile(uint16_t slave) override;
 
   void SetJointsCallback(JointsCallback cb) override;
   void SetHandStateCallback(HandStateCallback cb) override;
@@ -80,29 +82,31 @@ class CANFDComm : public IComm {
   bool SendFrame(uint32_t can_id, const uint8_t* data, uint8_t len);
   bool RecvFrame(uint32_t* can_id, uint8_t* data, uint8_t* len, int timeout_ms);
 
-  bool ReadRegisters(uint16_t slave, int addr, int count,
-                     std::vector<uint8_t>* out_bytes, int func_code = 0x04,
-                     int timeout_ms = 100);
-  bool WriteRegisters(uint16_t slave, int addr,
-                      const std::vector<uint8_t>& data, int timeout_ms = 100);
+  SdkError ReadRegisters(uint16_t slave, int addr, int count,
+                         std::vector<uint8_t>* out_bytes, int func_code = 0x04,
+                         int timeout_ms = 100);
+  SdkError WriteRegisters(uint16_t slave, int addr,
+                          const std::vector<uint8_t>& data,
+                          int timeout_ms = 100);
 
-  bool WriteSingleRegister(uint16_t slave, int addr, uint16_t value,
-                           int timeout_ms = 100);
-  bool WaitInputResult(uint16_t slave, int addr, int baseline = -1);
-  bool AccessParameters(uint16_t slave, int command_addr, int parameter_addr,
-                        std::vector<uint16_t>* values, bool write);
+  SdkError WriteSingleRegister(uint16_t slave, int addr, uint16_t value,
+                               int timeout_ms = 100);
+  SdkError WaitInputResult(uint16_t slave, int addr, int baseline = -1);
+  SdkError AccessParameters(uint16_t slave, int command_addr,
+                            int parameter_addr, std::vector<uint16_t>* values,
+                            bool write);
 
   bool DetectNode(uint8_t slave_id, int timeout_ms = 500);
   bool EstablishConnection(uint8_t slave_id, int timeout_ms = 100);
   void DeleteConnection(uint16_t slave);
 
-  bool ReadInputBytes(uint16_t slave, int addr, int count,
-                      std::vector<uint8_t>* bytes);
+  SdkError ReadInputBytes(uint16_t slave, int addr, int count,
+                          std::vector<uint8_t>* bytes);
   std::vector<JointData> GetJoints(uint16_t slave);
   HandData GetHandInfo(uint16_t slave, bool* ok = nullptr);
   std::map<TactileSensorId, TactileData> GetTactileData(uint16_t slave);
 
-  bool WriteTactileControl(uint16_t slave, uint16_t command);
+  SdkError WriteTactileControl(uint16_t slave, uint16_t command);
   void EnsurePollStarted();
   void StopPoll();
   void PollLoop();
