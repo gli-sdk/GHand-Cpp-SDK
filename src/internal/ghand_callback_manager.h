@@ -56,8 +56,8 @@ class GHandCallbackManager {
   // Data update methods (called by GHand)
   void UpdateJoints(uint16_t slave, const std::vector<JointData>& joints);
   void UpdateTemperature(
-      uint16_t slave, const HandData& temperature,
-      HandRuntimeState machine = HandRuntimeState::INITIALIZED);
+      uint16_t slave, const HandData* temperature,
+      const HandRuntimeState* machine);
   void UpdateTactileData(uint16_t slave,
                          const std::map<TactileSensorId, TactileData>& data);
 
@@ -74,6 +74,17 @@ class GHandCallbackManager {
     std::vector<JointData> delivered_joints;  // as change detection baseline
     HandData state{};
     HandRuntimeState machine = HandRuntimeState::INITIALIZED;
+    bool machine_known = false;
+    bool has_joints = false;
+    bool has_state = false;
+    bool has_tactile = false;
+
+    // Fail-open: only an explicitly observed self-test suppresses feedback.
+    // An unknown runtime state must not drop otherwise valid data -- SDO state
+    // reads share rt_context_mutex_ with the PDO thread and can time out.
+    bool FeedbackAllowed() const {
+      return !machine_known || machine != HandRuntimeState::POWER_ON_SELF_TEST;
+    }
     std::map<TactileSensorId, TactileData> tactile;
     std::chrono::steady_clock::time_point last_joint_callback_time{
         std::chrono::steady_clock::now()};

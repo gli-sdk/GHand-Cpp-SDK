@@ -153,6 +153,8 @@ class GHAND_API GHand {
   /**
    * @brief Update this hand's firmware.
    * Currently requires EtherCAT with this hand as the only device at index 1.
+   * Returns UPDATE_IN_PROGRESS if another EtherCAT firmware update is active
+   * in this process.
    */
   FirmwareUpdateError BootUpdate(const std::string& filename,
                                  std::function<void(int)> progress_callback);

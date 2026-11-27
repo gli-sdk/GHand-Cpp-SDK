@@ -63,6 +63,7 @@ enum class FirmwareUpdateError : int {
   // Communication protocol does not support firmware update
   NOT_SUPPORTED,
   QUERY_FAILED,  // Failed to query upgrade results
+  UPDATE_IN_PROGRESS,  // An EtherCAT firmware update is already running
 };
 
 // Protocol bytes in little-endian bit order; all reserved bits are preserved.

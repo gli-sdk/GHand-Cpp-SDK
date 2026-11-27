@@ -79,10 +79,11 @@ std::string FormatHex(const uint8_t* data, size_t size) {
   return oss.str();
 }
 
-bool LooksLikeConfigAck(const uint8_t* data, size_t size) {
-  const size_t min_size = sizeof(kConfigHead) + sizeof(kConfigTail);
+bool LooksLikeConfigAck(const uint8_t* data, size_t size, uint8_t func_code) {
+  const size_t min_size = sizeof(kConfigHead) + 1 + sizeof(kConfigTail);
   return size >= min_size && data[0] == kConfigHead[0] &&
-         data[1] == kConfigHead[1] && data[size - 2] == kConfigTail[0] &&
+         data[1] == kConfigHead[1] && data[2] == func_code &&
+         data[size - 2] == kConfigTail[0] &&
          data[size - 1] == kConfigTail[1];
 }
 
@@ -242,10 +243,11 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
     }
 
     if (!OpenSerial(port_name)) return -1;
-    if (!ConfigureChannel(bitrate, dbitrate, bitrate_sample_point,
-                          dbitrate_sample_point)) {
+    int result = ConfigureChannel(bitrate, dbitrate, bitrate_sample_point,
+                                  dbitrate_sample_point);
+    if (result != 0) {
       Close();
-      return -2;
+      return result;
     }
     port_name_ = port_name;
     GHAND_LOG_INFO("ZQWL CANFD serial opened: "
@@ -258,7 +260,7 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
   }
 
   void Close() override {
-    if (IsOpen() && !SetChannelEnabled(false)) {
+    if (IsOpen() && SetChannelEnabled(false) != 0) {
       GHAND_LOG_WARNING("Failed to stop ZQWL CANFD channel before close");
     }
 #ifdef _WIN32
@@ -447,16 +449,16 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
 #endif
   }
 
-  bool ConfigureChannel(uint32_t bitrate, uint32_t dbitrate,
-                        uint8_t bitrate_sample_point,
-                        uint8_t dbitrate_sample_point) {
+  int ConfigureChannel(uint32_t bitrate, uint32_t dbitrate,
+                       uint8_t bitrate_sample_point,
+                       uint8_t dbitrate_sample_point) {
     auto bitrates = CommonBitrateCodes();
     auto dbitrates = CommonDataBitrateCodes();
     auto abit_it = bitrates.find(bitrate);
     auto dbit_it = dbitrates.find(dbitrate);
     if (abit_it == bitrates.end() || dbit_it == dbitrates.end()) {
       GHAND_LOG_ERROR("Unsupported ZQWL CANFD bitrate pair");
-      return false;
+      return -2;
     }
     uint8_t bitrate_code =
         static_cast<uint8_t>((abit_it->second << 4) | dbit_it->second);
@@ -468,7 +470,8 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
                     << bitrate << "/" << static_cast<int>(bitrate_sample_point)
                     << "% dbitrate=" << dbitrate << "/"
                     << static_cast<int>(dbitrate_sample_point) << "%");
-    if (!WriteConfig(0x42, params, sizeof(params))) return false;
+    int result = WriteConfig(0x42, params, sizeof(params));
+    if (result != 0) return result;
     std::this_thread::sleep_for(
         std::chrono::milliseconds(kBitrateApplySettleMs));
     uint8_t probe[16] = {0};
@@ -480,7 +483,7 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
       GHAND_LOG_DEBUG(
           "ZQWL bitrate read-back not supported (no answer to "
           "func=0x42 read); continuing without verification");
-    } else if (!LooksLikeConfigAck(readback, readback_size) ||
+    } else if (!LooksLikeConfigAck(readback, readback_size, 0x42) ||
                readback_size < 7) {
       GHAND_LOG_WARNING("ZQWL bitrate read-back unparsable: "
                         << readback_size << " bytes ["
@@ -494,7 +497,8 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
                           << " adapter reports=" << HexByte(actual_code)
                           << " (raw [" << FormatHex(readback, readback_size)
                           << "]); re-issuing bitrate config");
-        if (!WriteConfig(0x42, params, sizeof(params))) return false;
+        result = WriteConfig(0x42, params, sizeof(params));
+        if (result != 0) return result;
         std::this_thread::sleep_for(
             std::chrono::milliseconds(kBitrateApplySettleMs));
       } else {
@@ -506,7 +510,7 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
     return SetChannelEnabled(true);
   }
 
-  bool SetChannelEnabled(bool enabled) {
+  int SetChannelEnabled(bool enabled) {
     uint8_t control[16] = {0};
     control[0] = enabled ? 0x01 : 0x00;
     if (can_index_ == 0) {
@@ -515,7 +519,7 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
       control[3] = 0x01;
     } else {
       GHAND_LOG_ERROR("ZQWL serial backend supports CAN0/CAN1 only");
-      return false;
+      return -2;
     }
     return WriteConfig(0x44, control, sizeof(control),
                        enabled ? kConfigAckRetries : 1);
@@ -534,13 +538,13 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
     cmd[21] = kConfigTail[1];
   }
 
-  bool WriteConfig(uint8_t func_code, const uint8_t* payload, size_t size,
-                   int max_attempts = kConfigAckRetries) {
+  int WriteConfig(uint8_t func_code, const uint8_t* payload, size_t size,
+                  int max_attempts = kConfigAckRetries) {
     uint8_t cmd[22] = {0};
     BuildConfigFrame(cmd, func_code, true, payload, size);
 
     uint8_t response[22] = {0};
-    size_t response_size = 0;
+    int result = -2;
     for (int attempt = 1; attempt <= max_attempts; ++attempt) {
       PurgeInputBuffer();
       if (!WriteAll(cmd, sizeof(cmd))) {
@@ -552,8 +556,8 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
         continue;
       }
 
-      response_size = ReadConfigAck(response, sizeof(response));
-      if (LooksLikeConfigAck(response, response_size)) {
+      size_t response_size = ReadConfigAck(response, sizeof(response));
+      if (LooksLikeConfigAck(response, response_size, func_code)) {
         if (attempt > 1) {
           GHAND_LOG_INFO("ZQWL config frame acknowledged after retry: func="
                          << HexByte(func_code) << " attempt=" << attempt);
@@ -561,7 +565,13 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
         GHAND_LOG_DEBUG("ZQWL config ack: func="
                         << HexByte(func_code) << " len=" << response_size
                         << " [" << FormatHex(response, response_size) << "]");
-        return true;
+        return 0;
+      }
+
+      if (response_size > 0) {
+        result = kInvalidConfigAck;
+      } else if (result != kInvalidConfigAck) {
+        result = kConfigAckTimeout;
       }
 
       GHAND_LOG_WARNING(
@@ -570,22 +580,15 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
           << " got=" << response_size << " bytes"
           << (response_size > 0
                   ? " [" + FormatHex(response, response_size) + "]"
-                  : " (无应答字节)"));
+                  : ""));
       std::this_thread::sleep_for(
           std::chrono::milliseconds(kConfigAckRetryDelayMs));
     }
 
-    if (response_size == 0) {
-      GHAND_LOG_WARNING(
-          "ZQWL adapter returned no bytes for config frame func="
-          << HexByte(func_code)
-          << "; treating adapter as write-only (ack not validated)");
-      return true;
-    }
     GHAND_LOG_ERROR("ZQWL config frame func=" << HexByte(func_code)
                                               << " not acknowledged after "
                                               << max_attempts << " attempts");
-    return false;
+    return result;
   }
 
   size_t ReadConfigAck(uint8_t* out, size_t capacity) {

@@ -56,6 +56,9 @@ constexpr uint16_t kSdoTactileControl = 0x2004;
 constexpr uint16_t kSdoFirmwareUpdate = 0x2005;
 constexpr uint16_t kSdoFirmwareInfo = 0x2007;
 constexpr uint16_t kSdoSerialNumber = 0x2009;
+constexpr uint16_t kSdoRuntimeState = 0x200A;
+constexpr int kRuntimeStatePollUs = 50000;
+constexpr int kRuntimeStateReceiveTimeoutUs = 1000;
 
 // SDO subindices
 
@@ -130,6 +133,13 @@ size_t EthercatTxpdoSize(const ProductConfig& config) {
 }  // namespace
 
 struct EtherCATComm::SoemState {
+  struct RuntimeSample {
+    HandRuntimeState state;
+    std::chrono::steady_clock::time_point received_at;
+  };
+
+  // Accessed under rt_context_mutex_ while the threads are running.
+  std::unordered_map<uint16_t, RuntimeSample> runtime_samples;
   ecx_contextt ctx{};
   bool context_open = false;
   uint8_t io_map[4096] = {0};
@@ -138,7 +148,6 @@ struct EtherCATComm::SoemState {
 };
 
 // Static member definitions
-std::function<void(int)> EtherCATComm::progress_callback_ = nullptr;
 EtherCATComm* EtherCATComm::foe_instance_ = nullptr;
 static std::atomic<bool> print_debug_info{false};
 static thread_local const EtherCATComm* cyclic_thread_owner = nullptr;
@@ -379,6 +388,7 @@ void EtherCATComm::CloseContext() {
 }
 
 void EtherCATComm::ResetContext() {
+  soem_->runtime_samples.clear();
   memset(&soem_->ctx, 0, sizeof(ecx_contextt));
   memset(&soem_->io_map, 0, 4096);
 
@@ -513,33 +523,47 @@ void EtherCATComm::Ecatthread() {
       cycle_++;
 
       // Receive process data
-      std::vector<std::pair<uint16_t, std::vector<uint8_t>>> pdo_copies;
+      struct FeedbackFrame {
+        uint16_t slave;
+        std::vector<uint8_t> bytes;
+        bool state_known;
+        HandRuntimeState state;
+      };
+      std::vector<FeedbackFrame> pdo_copies;
 
       {
         std::lock_guard<std::mutex> lock(rt_context_mutex_);
         wkc_ = ecx_receive_processdata(&soem_->ctx, EC_TIMEOUTRET);
 
-        if (wkc_ >= expectedWKC_ && inOP_) {
-          // Every slave that produces a TxPDO carries its own feedback frame.
-          // With a junction/splitter the hands sit at slaves 2..N while slave
-          // 1 is the splitter itself, so collect one frame per slave instead
-          // of only reading slavelist[1].
-          for (const auto& hand : hands_) {
-            int si = hand.slave_index;
-            uint8_t* inputs = soem_->ctx.slavelist[si].inputs;
-            size_t pdo_size = soem_->ctx.slavelist[si].Ibytes;
-            if (inputs == nullptr || pdo_size == 0) {
-              continue;
-            }
-            std::vector<uint8_t> copy(inputs, inputs + pdo_size);
-            pdo_copies.emplace_back(static_cast<uint16_t>(si), std::move(copy));
+        const auto now = std::chrono::steady_clock::now();
+        // Allow up to three polling rounds, accounting for round-robin sampling.
+        const auto max_age =
+            std::chrono::microseconds(3 * kRuntimeStatePollUs * hands_.size());
+        const bool valid_pdo =
+            wkc_ >= expectedWKC_ && inOP_ && !firmware_reset_pending_;
+        if (!valid_pdo) soem_->runtime_samples.clear();
+        for (const auto& hand : hands_) {
+          const auto slave = hand.slave_index;
+          const auto sample = soem_->runtime_samples.find(slave);
+          FeedbackFrame frame{slave, {}, false, HandRuntimeState::INITIALIZED};
+          if (sample != soem_->runtime_samples.end() &&
+              now - sample->second.received_at <= max_age) {
+            frame.state_known = true;
+            frame.state = sample->second.state;
           }
+          const uint8_t* inputs = soem_->ctx.slavelist[slave].inputs;
+          const size_t size = soem_->ctx.slavelist[slave].Ibytes;
+          if (valid_pdo && inputs && size != 0) {
+            frame.bytes.assign(inputs, inputs + size);
+          }
+          pdo_copies.push_back(std::move(frame));
         }
       }
 
-      // Call callbacks outside the lock
-      for (const auto& entry : pdo_copies) {
-        ParseAndNotify(entry.second.data(), entry.second.size(), entry.first);
+      // Call callbacks outside the lock.
+      for (const auto& frame : pdo_copies) {
+        ParseAndNotify(frame.bytes.data(), frame.bytes.size(), frame.slave,
+                       frame.state_known ? &frame.state : nullptr);
       }
 
       if (wkc_ != expectedWKC_) {
@@ -569,8 +593,9 @@ void EtherCATComm::Ecatthread() {
 
 void EtherCATComm::Ecatcheck() {
   int slaveix;
+  size_t next_hand = 0;
   while (!stop_threads_) {
-    osal_usleep(50000);
+    osal_usleep(kRuntimeStatePollUs);
     if (stop_threads_) break;
 
     if (inOP_) {
@@ -583,8 +608,43 @@ void EtherCATComm::Ecatcheck() {
       if (firmware_reset_pending_) continue;
       if (dowkccheck_ <= 2 &&
           !soem_->ctx.grouplist[currentgroup_].docheckstate) {
+        if (!is_connected_ || wkc_ < expectedWKC_ || hands_.empty()) continue;
+        const auto slave = hands_[next_hand % hands_.size()].slave_index;
+        next_hand = (next_hand + 1) % hands_.size();
+        if (soem_->ctx.slavelist[slave].mbxhandlerstate == ECT_MBXH_CYCLIC) {
+          // SOEM's synchronous call would wait for cyclic mailbox processing.
+          soem_->runtime_samples.erase(slave);
+          continue;
+        }
+        uint8_t value = 0;
+        int size = sizeof(value);
+        const auto started = std::chrono::steady_clock::now();
+        // Single attempt. SOEM applies its own timeout to mailbox transmission.
+        const int wkc = ecx_SDOread(&soem_->ctx, slave, kSdoRuntimeState, 0,
+                                   FALSE, &size, &value,
+                                   kRuntimeStateReceiveTimeoutUs);
+        const auto finished = std::chrono::steady_clock::now();
+        const bool valid = wkc > 0 && size == sizeof(value) &&
+                           value <= static_cast<uint8_t>(
+                                        HandRuntimeState::FIRMWARE_UPGRADE);
+        if (valid) {
+          soem_->runtime_samples[slave] = {
+              static_cast<HandRuntimeState>(value), finished};
+        } else {
+          soem_->runtime_samples.erase(slave);
+        }
+        lock.unlock();
+        const auto elapsed_us =
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                finished - started).count();
+        GHAND_LOG_DEBUG("EtherCAT runtime state slave=" << slave
+                        << " wkc=" << wkc << " state="
+                        << (valid ? static_cast<int>(value) : -1)
+                        << " sdo_us=" << elapsed_us);
         continue;
       }
+
+      soem_->runtime_samples.clear();
 
       soem_->ctx.grouplist[currentgroup_].docheckstate = FALSE;
       ecx_readstate(&soem_->ctx);
@@ -837,8 +897,6 @@ FirmwareUpdateError EtherCATComm::BootUpdate(
   inOP_ = 0;
   StopThreads();
   is_connected_ = false;
-  progress_callback_ = progress_callback;
-  foe_instance_ = this;
   soem_->ctx.slavelist[0].state = EC_STATE_SAFE_OP;
   ecx_writestate(&soem_->ctx, 0);
   ecx_statecheck(&soem_->ctx, 0, EC_STATE_SAFE_OP, EC_TIMEOUTSTATE);
@@ -853,8 +911,6 @@ FirmwareUpdateError EtherCATComm::BootUpdate(
 
   soem_->ctx.slavelist[slave].mbxhandlerstate = 0;
 
-  ecx_FOEdefinehook(&soem_->ctx,
-                    reinterpret_cast<void*>(EtherCATComm::FoeProgressHook));
   soem_->ctx.slavelist[slave].state = EC_STATE_BOOT;
   ecx_writestate(&soem_->ctx, slave);
 
@@ -863,10 +919,24 @@ FirmwareUpdateError EtherCATComm::BootUpdate(
     if (InputBin(file_path.c_str(), &filesize)) {
       char file_name[] = "ECATFW__firmware";
       LogSoemErrors("before_foe_transfer_existing_errors");
-      foe_last_packet_ = -1;
-      int update_result =
-          ecx_FOEwrite(&soem_->ctx, slave, file_name, 0, filesize,
-                       &file_buffer_, EC_TIMEOUTSTATE * 1000);
+      int update_result;
+      {
+        struct ClearFoeSession {
+          EtherCATComm& comm;
+          ~ClearFoeSession() {
+            comm.soem_->ctx.FOEhook = nullptr;
+            foe_instance_ = nullptr;
+            comm.progress_callback_ = nullptr;
+          }
+        } clear_foe_session{*this};
+
+        progress_callback_ = std::move(progress_callback);
+        foe_last_packet_ = -1;
+        soem_->ctx.FOEhook = &EtherCATComm::FoeProgressHook;
+        foe_instance_ = this;
+        update_result = ecx_FOEwrite(&soem_->ctx, slave, file_name, 0, filesize,
+                                     &file_buffer_, EC_TIMEOUTSTATE * 1000);
+      }
       if (update_result <= 0) {
         GHAND_LOG_ERROR("Firmware FoE transfer failed slave=" << slave
                         << " file=" << file_path << " bytes=" << filesize
@@ -888,7 +958,6 @@ FirmwareUpdateError EtherCATComm::BootUpdate(
                       << update_result << ")");
       device_lock_.Release();
 
-      foe_instance_ = nullptr;
       if (update_result > 0) {
         if (reset_handshake_result != FirmwareUpdateError::SUCCESS) {
           return reset_handshake_result;
@@ -899,47 +968,42 @@ FirmwareUpdateError EtherCATComm::BootUpdate(
     } else {
       GHAND_LOG_DEBUG("Releasing device lock after firmware file read failure");
       device_lock_.Release();
-      foe_instance_ = nullptr;
       return FirmwareUpdateError::FOE_TRANSFER_FAILED;
     }
   } else {
     GHAND_LOG_DEBUG(
         "Releasing device lock after BOOT state transition failure");
     device_lock_.Release();
-    foe_instance_ = nullptr;
     return FirmwareUpdateError::ENTER_BOOT_MODE_FAILED;
   }
 }
 
-void EtherCATComm::FoeProgressHook(uint16 slave, int32 packetnumber,
-                                   int32 totalsize) {
-  if (foe_instance_) foe_instance_->foe_last_packet_ = packetnumber;
-  static int32 last_packet = -1;
+int EtherCATComm::FoeProgressHook(uint16_t slave, int packetnumber,
+                                 int totalsize) {
+  EtherCATComm* instance = foe_instance_;
+  if (!instance || packetnumber == instance->foe_last_packet_) return 0;
+  instance->foe_last_packet_ = packetnumber;
 
-  if (packetnumber != last_packet) {
-    last_packet = packetnumber;
+  const auto& context = instance->soem_->ctx;
+  if (slave == 0 || slave > context.slavecount) return 0;
+  int maxdata = context.slavelist[slave].mbx_l - 12;
+  if (maxdata <= 0) return 0;
 
-    if (foe_instance_ && slave > 0 &&
-        slave <= foe_instance_->soem_->ctx.slavecount) {
-      int maxdata = foe_instance_->soem_->ctx.slavelist[slave].mbx_l - 12;
-      if (maxdata <= 0) return;
-
-      int sent_data = packetnumber * maxdata;
-      if (sent_data > totalsize) {
-        sent_data = totalsize;
-      }
-
-      int percentage = 0;
-      if (totalsize > 0) {
-        percentage = (sent_data * 100 / totalsize);
-      }
-
-      fflush(stdout);
-      if (progress_callback_) {
-        progress_callback_(percentage);
-      }
-    }
+  int sent_data = packetnumber * maxdata;
+  if (sent_data > totalsize) {
+    sent_data = totalsize;
   }
+
+  int percentage = 0;
+  if (totalsize > 0) {
+    percentage = sent_data * 100 / totalsize;
+  }
+
+  fflush(stdout);
+  if (instance->progress_callback_) {
+    instance->progress_callback_(percentage);
+  }
+  return 0;
 }
 
 // IComm business interface implementation
@@ -1251,20 +1315,8 @@ std::map<TactileSensorId, TactileData> EtherCATComm::ParseTactileData(
 }
 
 void EtherCATComm::ParseAndNotify(const uint8_t* data, size_t size,
-                                  uint16_t slave) {
-  if (data == nullptr || size == 0) {
-    GHAND_LOG_WARNING("Received invalid data: null or empty");
-    return;
-  }
-
-  if (size != EthercatTxpdoSize(config_)) {
-    return;
-  }
-  size_t offset = 0;
-  std::vector<JointData> parsed_joints;
-  HandData parsed_temperature;
-  ParseHandAndJoints(data, size, &offset, &parsed_joints, &parsed_temperature);
-
+                                  uint16_t slave,
+                                  const HandRuntimeState* machine) {
   JointsCallback joints_cb;
   HandStateCallback hand_state_cb;
   TactileDataCallback tactile_cb;
@@ -1275,6 +1327,33 @@ void EtherCATComm::ParseAndNotify(const uint8_t* data, size_t size,
     tactile_cb = tactile_callback_;
   }
 
+  const bool valid_pdo =
+      data && size != 0 && size == EthercatTxpdoSize(config_);
+  // Fail-open: only an explicitly observed self-test suppresses feedback.
+  // A null machine (state unreadable/expired) must not drop valid PDO data.
+  const bool read_feedback = valid_pdo &&
+      (!machine || *machine != HandRuntimeState::POWER_ON_SELF_TEST);
+  size_t offset = 0;
+  std::vector<JointData> parsed_joints;
+  HandData parsed_temperature;
+  if (read_feedback) {
+    ParseHandAndJoints(data, size, &offset, &parsed_joints, &parsed_temperature);
+  }
+
+  try {
+    if (hand_state_cb) {
+      hand_state_cb(slave, read_feedback ? &parsed_temperature : nullptr,
+                    valid_pdo ? machine : nullptr);
+    }
+  } catch (const std::exception& e) {
+    GHAND_LOG_ERROR("EtherCAT hand-state callback failed: " << e.what());
+  } catch (...) {
+    GHAND_LOG_ERROR(
+        "EtherCAT hand-state callback failed with unknown exception");
+  }
+
+  if (!read_feedback) return;
+
   try {
     if (joints_cb) {
       joints_cb(slave, parsed_joints);
@@ -1283,17 +1362,6 @@ void EtherCATComm::ParseAndNotify(const uint8_t* data, size_t size,
     GHAND_LOG_ERROR("EtherCAT joints callback failed: " << e.what());
   } catch (...) {
     GHAND_LOG_ERROR("EtherCAT joints callback failed with unknown exception");
-  }
-
-  try {
-    if (hand_state_cb) {
-      hand_state_cb(slave, parsed_temperature, HandRuntimeState::INITIALIZED);
-    }
-  } catch (const std::exception& e) {
-    GHAND_LOG_ERROR("EtherCAT hand-state callback failed: " << e.what());
-  } catch (...) {
-    GHAND_LOG_ERROR(
-        "EtherCAT hand-state callback failed with unknown exception");
   }
 
   if (config_.has_tactile && offset < size) {
@@ -1412,7 +1480,7 @@ bool EtherCATComm::GetHandStateMachine(uint16_t slave,
   if (!IsConnected() || !state) return false;
   uint8_t value = 0;
   int size = 1;
-  if (SDORead(slave, 0x200A, 0, &size, &value, EC_TIMEOUTRXM) <= 0 ||
+  if (SDORead(slave, kSdoRuntimeState, 0, &size, &value, EC_TIMEOUTRXM) <= 0 ||
       size != 1) {
     return false;
   }

@@ -165,9 +165,9 @@ class EtherCATComm : public IComm {
   bool WriteSdoParameters(uint16_t slave, uint16_t index,
                           const std::vector<uint8_t>& bytes);
 
-  // FOE firmware update shared state
-  static std::function<void(int)> progress_callback_;
+  // SOEM's FoE hook does not receive an instance or context.
   static EtherCATComm* foe_instance_;
+  std::function<void(int)> progress_callback_;
   int32_t foe_last_packet_ = -1;
   void LogSoemErrors(const char* phase);
 
@@ -187,8 +187,7 @@ class EtherCATComm : public IComm {
   FirmwareUpdateError CompleteFirmwareResetHandshake(uint16_t slave);
 
   // Static helper methods
-  static void FoeProgressHook(uint16_t slave, int32_t packetnumber,
-                              int32_t totalsize);
+  static int FoeProgressHook(uint16_t slave, int packetnumber, int totalsize);
 
   // Parse PDO raw data and trigger structured callbacks
   void ParseHandAndJoints(const uint8_t* data, size_t size, size_t* offset,
@@ -196,7 +195,8 @@ class EtherCATComm : public IComm {
                           HandData* parsed_temperature) const;
   std::map<TactileSensorId, TactileData> ParseTactileData(
       const uint8_t* data, size_t size, size_t* offset) const;
-  void ParseAndNotify(const uint8_t* data, size_t size, uint16_t slave);
+  void ParseAndNotify(const uint8_t* data, size_t size, uint16_t slave,
+                      const HandRuntimeState* machine);
 };
 
 }  // namespace internal

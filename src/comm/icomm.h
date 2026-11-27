@@ -20,8 +20,9 @@ namespace internal {
 
 using JointsCallback =
     std::function<void(std::uint16_t slave, const std::vector<JointData>&)>;
-using HandStateCallback =
-    std::function<void(std::uint16_t slave, const HandData&, HandRuntimeState)>;
+// Null feedback reports only the runtime state. A null state means unknown.
+using HandStateCallback = std::function<void(
+    std::uint16_t slave, const HandData*, const HandRuntimeState*)>;
 using TactileDataCallback = std::function<void(
     std::uint16_t slave, const std::map<TactileSensorId, TactileData>&)>;
 

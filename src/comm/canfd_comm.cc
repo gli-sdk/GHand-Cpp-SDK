@@ -317,11 +317,16 @@ int CANFDComm::Connect(const std::string& device_name, uint8_t slave_id,
     return -1;
   }
 
-  if (driver_->Open(device_name, baudrate_config.bitrate,
-                    baudrate_config.dbitrate,
-                    baudrate_config.bitrate_sample_point,
-                    baudrate_config.dbitrate_sample_point) != 0) {
+  int open_result = driver_->Open(device_name, baudrate_config.bitrate,
+                                  baudrate_config.dbitrate,
+                                  baudrate_config.bitrate_sample_point,
+                                  baudrate_config.dbitrate_sample_point);
+  if (open_result != 0) {
     GHAND_LOG_ERROR("Failed to open CANFD channel: " << device_name);
+    if (open_result == CANFDDriver::kConfigAckTimeout ||
+        open_result == CANFDDriver::kInvalidConfigAck) {
+      return open_result;
+    }
     return -2;
   }
   GHAND_LOG_INFO("CANFD channel opened: "
@@ -847,29 +852,25 @@ void CANFDComm::PollLoop() {
         uint16_t slave = hand.slave_index;
         DeviceData feedback;
         HandRuntimeState machine = HandRuntimeState::INITIALIZED;
-        if (!GetHandStateMachine(slave, &machine)) continue;
-        if (machine == HandRuntimeState::POWER_ON_SELF_TEST) {
-          if (state) {
-            HandData data;
-            try {
-              state(slave, data, machine);
-            } catch (...) {
-            }
+        const bool state_read = GetHandStateMachine(slave, &machine);
+        // Fail-open: only a confirmed self-test suppresses feedback. A failed
+        // state read must not drop otherwise valid joints/tactile data.
+        const bool read_feedback =
+            !state_read || machine != HandRuntimeState::POWER_ON_SELF_TEST;
+        if (state) {
+          bool valid = false;
+          if (read_feedback) feedback.hand = GetHandInfo(slave, &valid);
+          try {
+            state(slave, valid ? &feedback.hand : nullptr,
+                  state_read ? &machine : nullptr);
+          } catch (...) {
           }
-          continue;
         }
+        if (!read_feedback) continue;
         if (joints && !config_.valid_joints.empty()) {
           feedback.joints = GetJoints(slave);
           if (!feedback.joints.empty()) try {
               joints(slave, feedback.joints);
-            } catch (...) {
-            }
-        }
-        if (state) {
-          bool valid = false;
-          feedback.hand = GetHandInfo(slave, &valid);
-          if (valid) try {
-              state(slave, feedback.hand, machine);
             } catch (...) {
             }
         }

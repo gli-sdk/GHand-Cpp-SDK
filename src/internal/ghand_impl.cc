@@ -5,6 +5,7 @@
 #include "ghand_impl.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -130,7 +131,8 @@ void GHandImpl::SetupCallbacks() {
         callback_manager_->UpdateJoints(slave, joints);
       });
   comm_->SetHandStateCallback(
-      [this](uint16_t slave, const HandData& state, HandRuntimeState machine) {
+      [this](uint16_t slave, const HandData* state,
+             const HandRuntimeState* machine) {
         callback_manager_->UpdateTemperature(slave, state, machine);
       });
   comm_->SetTactileDataCallback(
@@ -202,6 +204,14 @@ ResultOf<std::vector<ConnectedHand>> GHandImpl::ConnectToDevice(
                                       << " result=ok device_name="
                                       << device_name_);
     return hands;
+  }
+  if (comm_type_ == CommType::CANFD) {
+    if (result == CANFDDriver::kConfigAckTimeout) {
+      return {SdkError::TIMEOUT, "CANFD adapter configuration ACK timed out"};
+    }
+    if (result == CANFDDriver::kInvalidConfigAck) {
+      return {SdkError::PROTOCOL_ERROR, "invalid CANFD adapter configuration ACK"};
+    }
   }
   GHAND_LOG_ERROR("op=connect comm=" << ToString(comm_type_)
                                      << " result=transport_error code="
@@ -567,13 +577,27 @@ ResultOf<std::map<TactileSensorId, TactileData>> GHandImpl::GetTactileData(
 FirmwareUpdateError GHandImpl::BootUpdate(
     uint16_t slave_index, const std::string& filename,
     std::function<void(int)> progress_callback) {
+  if (comm_type_ != CommType::ETHERCAT) {
+    return FirmwareUpdateError::NOT_SUPPORTED;
+  }
+
+  static std::atomic_flag update_in_progress = ATOMIC_FLAG_INIT;
+  if (update_in_progress.test_and_set(std::memory_order_acquire)) {
+    return FirmwareUpdateError::UPDATE_IN_PROGRESS;
+  }
+  struct ReleaseUpdateSlot {
+    ~ReleaseUpdateSlot() {
+      update_in_progress.clear(std::memory_order_release);
+    }
+  } release_update_slot;
+
   GHAND_LOG_INFO("Starting firmware update: " << filename);
 
   const int retry_count = 10;
   const int retry_delay_ms = 2000;
   const std::vector<ConnectedHand> hands = comm_->GetConnectedHands();
-  if (comm_type_ != CommType::ETHERCAT || hands.size() != 1 ||
-      slave_index != 1 || hands.front().slave_index != slave_index) {
+  if (hands.size() != 1 || slave_index != 1 ||
+      hands.front().slave_index != slave_index) {
     return FirmwareUpdateError::NOT_SUPPORTED;
   }
   const uint16_t update_slave = slave_index;
