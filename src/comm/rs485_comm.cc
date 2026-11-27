@@ -33,7 +33,6 @@ typedef LARGE_INTEGER PHYSICAL_ADDRESS;
 #include <chrono>
 #include <cstdint>
 #include <cstring>
-#include <exception>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -64,6 +63,7 @@ inline int modbus_write_registers(modbus_t*, int, int, const uint16_t*) {
 
 #include <map>
 
+#include "callback_guard.h"
 #include "ghand/logging.h"
 #include "logging_macros.h"
 #include "register_codec.h"
@@ -998,19 +998,16 @@ void RS485Comm::PollLoop() {
         if (state) {
           bool valid = false;
           if (read_feedback) feedback.hand = GetHandInfo(slave, &valid);
-          try {
-            state(slave, valid ? &feedback.hand : nullptr,
-                  state_read ? &machine : nullptr);
-          } catch (...) {
-          }
+          InvokeCallback("RS485", "hand-state", state, slave,
+                         valid ? &feedback.hand : nullptr,
+                         state_read ? &machine : nullptr);
         }
         if (!read_feedback) continue;
         if (joints && !config_.valid_joints.empty()) {
           feedback.joints = GetJoints(slave);
-          if (!feedback.joints.empty()) try {
-              joints(slave, feedback.joints);
-            } catch (...) {
-            }
+          if (!feedback.joints.empty()) {
+            InvokeCallback("RS485", "joints", joints, slave, feedback.joints);
+          }
         }
         bool enabled = false;
         {
@@ -1019,10 +1016,9 @@ void RS485Comm::PollLoop() {
         }
         if (enabled && tactile) {
           feedback.tactile = GetTactileData(slave);
-          if (feedback.tactile.size() == config_.tactile_regions.size()) try {
-              tactile(slave, feedback.tactile);
-            } catch (...) {
-            }
+          if (feedback.tactile.size() == config_.tactile_regions.size()) {
+            InvokeCallback("RS485", "tactile", tactile, slave, feedback.tactile);
+          }
         }
       }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));

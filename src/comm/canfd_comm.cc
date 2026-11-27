@@ -6,12 +6,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <exception>
 #include <iomanip>
 #include <map>
 #include <sstream>
 #include <thread>
 
+#include "callback_guard.h"
 #include "ghand/logging.h"
 #include "logging_macros.h"
 #include "register_codec.h"
@@ -915,19 +915,16 @@ void CANFDComm::PollLoop() {
         if (state) {
           bool valid = false;
           if (read_feedback) feedback.hand = GetHandInfo(slave, &valid);
-          try {
-            state(slave, valid ? &feedback.hand : nullptr,
-                  state_read ? &machine : nullptr);
-          } catch (...) {
-          }
+          InvokeCallback("CANFD", "hand-state", state, slave,
+                         valid ? &feedback.hand : nullptr,
+                         state_read ? &machine : nullptr);
         }
         if (!read_feedback) continue;
         if (joints && !config_.valid_joints.empty()) {
           feedback.joints = GetJoints(slave);
-          if (!feedback.joints.empty()) try {
-              joints(slave, feedback.joints);
-            } catch (...) {
-            }
+          if (!feedback.joints.empty()) {
+            InvokeCallback("CANFD", "joints", joints, slave, feedback.joints);
+          }
         }
         bool enabled = false;
         {
@@ -936,10 +933,9 @@ void CANFDComm::PollLoop() {
         }
         if (enabled && tactile) {
           feedback.tactile = GetTactileData(slave);
-          if (feedback.tactile.size() == config_.tactile_regions.size()) try {
-              tactile(slave, feedback.tactile);
-            } catch (...) {
-            }
+          if (feedback.tactile.size() == config_.tactile_regions.size()) {
+            InvokeCallback("CANFD", "tactile", tactile, slave, feedback.tactile);
+          }
         }
       }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));

@@ -21,7 +21,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <exception>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -31,6 +30,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "callback_guard.h"
 #include "ghand/logging.h"
 #include "logging_macros.h"
 #include "register_codec.h"
@@ -1386,42 +1386,23 @@ void EtherCATComm::ParseAndNotify(const uint8_t* data, size_t size,
     ParseHandAndJoints(data, size, &offset, &parsed_joints, &parsed_temperature);
   }
 
-  try {
-    if (hand_state_cb) {
-      hand_state_cb(slave, read_feedback ? &parsed_temperature : nullptr,
-                    valid_pdo ? machine : nullptr);
-    }
-  } catch (const std::exception& e) {
-    GHAND_LOG_ERROR("EtherCAT hand-state callback failed: " << e.what());
-  } catch (...) {
-    GHAND_LOG_ERROR(
-        "EtherCAT hand-state callback failed with unknown exception");
+  if (hand_state_cb) {
+    InvokeCallback("EtherCAT", "hand-state", hand_state_cb, slave,
+                   read_feedback ? &parsed_temperature : nullptr,
+                   valid_pdo ? machine : nullptr);
   }
 
   if (!read_feedback) return;
 
-  try {
-    if (joints_cb) {
-      joints_cb(slave, parsed_joints);
-    }
-  } catch (const std::exception& e) {
-    GHAND_LOG_ERROR("EtherCAT joints callback failed: " << e.what());
-  } catch (...) {
-    GHAND_LOG_ERROR("EtherCAT joints callback failed with unknown exception");
+  if (joints_cb) {
+    InvokeCallback("EtherCAT", "joints", joints_cb, slave, parsed_joints);
   }
 
   if (config_.has_tactile && offset < size) {
     std::map<TactileSensorId, TactileData> tactile_data =
         ParseTactileData(data, size, &offset);
-    try {
-      if (tactile_cb) {
-        tactile_cb(slave, tactile_data);
-      }
-    } catch (const std::exception& e) {
-      GHAND_LOG_ERROR("EtherCAT tactile callback failed: " << e.what());
-    } catch (...) {
-      GHAND_LOG_ERROR(
-          "EtherCAT tactile callback failed with unknown exception");
+    if (tactile_cb) {
+      InvokeCallback("EtherCAT", "tactile", tactile_cb, slave, tactile_data);
     }
   }
 }
