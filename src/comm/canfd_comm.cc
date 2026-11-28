@@ -829,7 +829,7 @@ void CANFDComm::SetJointsCallback(JointsCallback cb) {
     StopPoll();
 }
 
-void CANFDComm::SetHandStateCallback(HandStateCallback cb) {
+void CANFDComm::SetHandDataCallback(HandStateCallback cb) {
   bool active = false;
   {
     std::lock_guard<std::mutex> lock(cb_mutex_);

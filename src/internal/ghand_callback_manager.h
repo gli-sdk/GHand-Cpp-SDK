@@ -50,7 +50,7 @@ class GHandCallbackManager {
 
   // Callback registration methods: one slot per hand.
   void SetJointsCallback(uint16_t slave, JointsCallback callback);
-  void SetHandStateCallback(uint16_t slave, HandStateCallback callback);
+  void SetHandDataCallback(uint16_t slave, HandStateCallback callback);
   void SetTactileDataCallback(uint16_t slave, TactileDataCallback callback);
 
   // Data update methods (called by GHand)

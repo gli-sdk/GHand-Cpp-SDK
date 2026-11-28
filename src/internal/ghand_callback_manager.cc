@@ -34,8 +34,8 @@ void GHandCallbackManager::SetJointsCallback(uint16_t slave,
   }
 }
 
-void GHandCallbackManager::SetHandStateCallback(uint16_t slave,
-                                                HandStateCallback callback) {
+void GHandCallbackManager::SetHandDataCallback(uint16_t slave,
+                                               HandStateCallback callback) {
   std::lock_guard<std::mutex> lock(data_mutex_);
   if (callback) {
     hand_state_callbacks_[slave] = callback;

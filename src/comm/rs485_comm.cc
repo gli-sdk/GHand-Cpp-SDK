@@ -894,7 +894,7 @@ void RS485Comm::SetJointsCallback(JointsCallback cb) {
     StopPoll();
 }
 
-void RS485Comm::SetHandStateCallback(HandStateCallback cb) {
+void RS485Comm::SetHandDataCallback(HandStateCallback cb) {
   bool active = false;
   {
     std::lock_guard<std::mutex> lock(cb_mutex_);

@@ -93,7 +93,7 @@ class EtherCATComm : public IComm {
   SdkError ZeroTactile(uint16_t slave) override;
 
   void SetJointsCallback(JointsCallback cb) override;
-  void SetHandStateCallback(HandStateCallback cb) override;
+  void SetHandDataCallback(HandStateCallback cb) override;
   void SetTactileDataCallback(TactileDataCallback cb) override;
 
   FirmwareUpdateError BootUpdate(const std::string& filename,

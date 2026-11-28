@@ -78,7 +78,7 @@ class IComm {
   virtual DeviceInfo GetDeviceInfo(uint16_t slave_index) = 0;
   virtual HandType GetHandType(uint16_t slave_index) = 0;
 
-  // Hand enumeration. slaver_index is transport-specific: an EtherCAT slave
+  // Hand enumeration. slave_index is transport-specific: an EtherCAT slave
   // index starting from 1, or the RS485/CANFD slave address (e.g. 0x31).
   virtual std::vector<ConnectedHand> GetConnectedHands() = 0;
 
@@ -127,7 +127,7 @@ class IComm {
 
   // Data callbacks
   virtual void SetJointsCallback(JointsCallback cb) = 0;
-  virtual void SetHandStateCallback(HandStateCallback cb) = 0;
+  virtual void SetHandDataCallback(HandStateCallback cb) = 0;
   virtual void SetTactileDataCallback(TactileDataCallback cb) = 0;
 
   // Firmware update

@@ -3,6 +3,8 @@
 
 #include "ghand/logging.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
@@ -10,6 +12,8 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+
+#include "internal/logging_macros.h"
 
 namespace ghand {
 namespace internal {
@@ -23,6 +27,9 @@ class Logger {
                   LogLevel level = LogLevel::DEBUG);
   void Log(LogLevel level, const char* file, int line,
            const std::string& message);
+  bool IsEnabled(LogLevel level) const {
+    return level >= min_level_.load(std::memory_order_relaxed);
+  }
 
  private:
   Logger();
@@ -36,10 +43,12 @@ class Logger {
   std::string LevelToString(LogLevel level) const;
   std::string FormatMessage(LogLevel level, const char* file, int line,
                             const std::string& message, bool verbose) const;
+  void UpdateMinLevel();
 
   LogLevel console_level_;
   std::unique_ptr<std::ofstream> file_stream_;
   LogLevel file_level_;
+  std::atomic<LogLevel> min_level_{LogLevel::WARNING};
   std::mutex mutex_;
 };
 
@@ -66,6 +75,7 @@ Logger& Logger::GetInstance() {
 void Logger::SetConsoleLevel(LogLevel level) {
   std::lock_guard<std::mutex> lock(mutex_);
   console_level_ = level;
+  UpdateMinLevel();
 }
 
 void Logger::SetFileLog(const std::string& filename, LogLevel level) {
@@ -82,10 +92,18 @@ void Logger::SetFileLog(const std::string& filename, LogLevel level) {
   if (!file_stream_->is_open()) {
     std::cerr << "[ERROR] Failed to open log file: " << filename << '\n';
     file_stream_.reset();
+    UpdateMinLevel();
     return;
   }
 
   file_level_ = level;
+  UpdateMinLevel();
+}
+
+void Logger::UpdateMinLevel() {
+  min_level_.store(file_stream_ ? std::min(console_level_, file_level_)
+                                : console_level_,
+                   std::memory_order_relaxed);
 }
 
 void Logger::Log(LogLevel level, const char* file, int line,
@@ -175,6 +193,10 @@ std::string Logger::FormatMessage(LogLevel level, const char* file, int line,
   }
 
   return oss.str();
+}
+
+bool IsLogEnabled(LogLevel level) {
+  return Logger::GetInstance().IsEnabled(level);
 }
 
 }  // namespace internal

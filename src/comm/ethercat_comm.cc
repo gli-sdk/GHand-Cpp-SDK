@@ -1019,7 +1019,7 @@ void EtherCATComm::SetJointsCallback(JointsCallback cb) {
   joints_callback_ = cb;
 }
 
-void EtherCATComm::SetHandStateCallback(HandStateCallback cb) {
+void EtherCATComm::SetHandDataCallback(HandStateCallback cb) {
   std::lock_guard<std::mutex> lock(callback_mutex_);
   hand_state_callback_ = cb;
 }

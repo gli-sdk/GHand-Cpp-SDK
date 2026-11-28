@@ -95,7 +95,7 @@ void GHand::SetJointsCallback(JointsCallback cb) {
 }
 
 void GHand::SetHandDataCallback(HandStateCallback cb) {
-  impl_->SetHandStateCallback(slave_index_, cb);
+  impl_->SetHandDataCallback(slave_index_, cb);
 }
 
 void GHand::SetTactileDataCallback(TactileDataCallback cb) {

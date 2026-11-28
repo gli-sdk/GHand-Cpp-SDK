@@ -141,7 +141,7 @@ void GHandImpl::SetupCallbacks() {
       [this](uint16_t slave, const std::vector<JointData>& joints) {
         callback_manager_->UpdateJoints(slave, joints);
       });
-  comm_->SetHandStateCallback(
+  comm_->SetHandDataCallback(
       [this](uint16_t slave, const HandData* state,
              const HandRuntimeState* machine) {
         callback_manager_->UpdateTemperature(slave, state, machine);
@@ -549,9 +549,9 @@ void GHandImpl::SetJointsCallback(
   callback_manager_->SetJointsCallback(slave_index, cb);
 }
 
-void GHandImpl::SetHandStateCallback(
+void GHandImpl::SetHandDataCallback(
     uint16_t slave_index, std::function<void(const HandData& state)> cb) {
-  callback_manager_->SetHandStateCallback(slave_index, cb);
+  callback_manager_->SetHandDataCallback(slave_index, cb);
 }
 
 void GHandImpl::SetTactileDataCallback(
