@@ -84,8 +84,8 @@ class RS485Comm : public IComm {
 
  private:
   friend struct ProtocolTestAccess;
-  bool ProbeSlave(int sid, int attempt, const std::string& device_name);
-  bool ProbeLite1Slave(int sid);
+  bool ProbeSlave(uint16_t sid);
+  bool ProbeLite1Slave(uint16_t sid);
   void CloseContext();
   int ReadInputRegisters(uint16_t slave, int addr, int count, uint16_t* dest);
   int ReadHoldingRegisters(uint16_t slave, int addr, int count, uint16_t* dest);

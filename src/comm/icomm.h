@@ -92,32 +92,28 @@ class IComm {
                               HandControlMode mode) = 0;
   virtual SdkError Stop(uint16_t slave_index) = 0;
 
-  virtual SdkError DisableHand(uint16_t slave_index) {
+  virtual SdkError DisableHand(uint16_t) {
     return SdkError::NOT_SUPPORTED;
   }
 
-  virtual SdkError GetHandStateMachine(uint16_t slave_index,
-                                       HandRuntimeState* value) {
+  virtual SdkError GetHandStateMachine(uint16_t, HandRuntimeState*) {
     return SdkError::NOT_SUPPORTED;
   }
 
-  virtual SdkError GetStallTolerances(uint16_t slave_index,
-                                      std::map<JointId, uint8_t>* value) {
+  virtual SdkError GetStallTolerances(uint16_t, std::map<JointId, uint8_t>*) {
     return SdkError::NOT_SUPPORTED;
   }
 
-  virtual SdkError SetStallTolerances(
-      uint16_t slave_index, const std::map<JointId, uint8_t>& values) {
+  virtual SdkError SetStallTolerances(uint16_t,
+                                     const std::map<JointId, uint8_t>&) {
     return SdkError::NOT_SUPPORTED;
   }
 
-  virtual SdkError GetPidParameters(uint16_t slave_index,
-                                    std::vector<uint16_t>* value) {
+  virtual SdkError GetPidParameters(uint16_t, std::vector<uint16_t>*) {
     return SdkError::NOT_SUPPORTED;
   }
 
-  virtual SdkError SetPidParameters(uint16_t slave_index,
-                                    const std::vector<uint16_t>& values) {
+  virtual SdkError SetPidParameters(uint16_t, const std::vector<uint16_t>&) {
     return SdkError::NOT_SUPPORTED;
   }
 

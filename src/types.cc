@@ -311,16 +311,10 @@ const char* ToString(JointErrorCode error) {
       return "MOTOR_OVERTEMPERATURE";
     case JointErrorCode::MOTOR_WINDING_OVERTEMPERATURE:
       return "MOTOR_WINDING_OVERTEMPERATURE";
-    case static_cast<JointErrorCode>(14):
-    case static_cast<JointErrorCode>(15):
-    case static_cast<JointErrorCode>(16):
-    case static_cast<JointErrorCode>(17):
-    case static_cast<JointErrorCode>(18):
-    case static_cast<JointErrorCode>(19):
-    case static_cast<JointErrorCode>(20):
-      return "RESERVED";
-    default:
-      return "UNKNOWN_ERROR";
+    default: {
+      const auto code = static_cast<uint8_t>(error);
+      return code >= 14 && code <= 20 ? "RESERVED" : "UNKNOWN_ERROR";
+    }
   }
 }
 

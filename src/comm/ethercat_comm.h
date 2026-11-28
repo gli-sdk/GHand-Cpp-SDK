@@ -142,7 +142,7 @@ class EtherCATComm : public IComm {
 
   std::function<void(int)> state_update_callback_;
 
-  char file_buffer_[kFirmwareBufferSize] = {0};
+  uint8_t file_buffer_[kFirmwareBufferSize] = {0};
 
   // Callbacks
   JointsCallback joints_callback_;

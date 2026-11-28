@@ -41,7 +41,9 @@ std::string ProductTypeToFileName(ProductType type) {
 bool ProductTypeFromFilePath(const std::string& path, ProductType* product) {
   std::string lower = path;
   std::transform(lower.begin(), lower.end(), lower.begin(),
-                 [](unsigned char c) { return std::tolower(c); });
+                 [](unsigned char c) {
+                   return static_cast<char>(std::tolower(c));
+                 });
   if (lower.find("ghandlite1") != std::string::npos) {
     *product = ProductType::GHandLite1;
     return true;

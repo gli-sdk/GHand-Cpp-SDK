@@ -240,6 +240,7 @@ SdkError EtherCATComm::SetBaudrateConfig(uint16_t slave,
 int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
                           uint8_t baudrate_gear) {
   if (cyclic_thread_owner == this) return -1;
+  (void)slave_id;
   (void)baudrate_gear;
   GHAND_LOG_INFO("EtherCAT connecting to: " << device_name);
 
@@ -653,26 +654,27 @@ void EtherCATComm::Ecatcheck() {
       soem_->ctx.grouplist[currentgroup_].docheckstate = FALSE;
       ecx_readstate(&soem_->ctx);
       for (slaveix = 1; slaveix <= soem_->ctx.slavecount; slaveix++) {
-        ec_slavet* slave = &soem_->ctx.slavelist[slaveix];
+        const auto slave_index = static_cast<uint16_t>(slaveix);
+        ec_slavet* slave = &soem_->ctx.slavelist[slave_index];
 
         if ((slave->group == currentgroup_) &&
             (slave->state != EC_STATE_OPERATIONAL)) {
           soem_->ctx.grouplist[currentgroup_].docheckstate = TRUE;
           if (slave->state == (EC_STATE_SAFE_OP + EC_STATE_ERROR)) {
             slave->state = (EC_STATE_SAFE_OP + EC_STATE_ACK);
-            ecx_writestate(&soem_->ctx, slaveix);
+            ecx_writestate(&soem_->ctx, slave_index);
           } else if (slave->state == EC_STATE_SAFE_OP) {
             slave->state = EC_STATE_OPERATIONAL;
             if (slave->mbxhandlerstate == ECT_MBXH_LOST)
               slave->mbxhandlerstate = ECT_MBXH_CYCLIC;
-            ecx_writestate(&soem_->ctx, slaveix);
+            ecx_writestate(&soem_->ctx, slave_index);
           } else if (slave->state > EC_STATE_NONE) {
-            if (ecx_reconfig_slave(&soem_->ctx, slaveix, kEcTimeoutMon) >=
+            if (ecx_reconfig_slave(&soem_->ctx, slave_index, kEcTimeoutMon) >=
                 EC_STATE_PRE_OP) {
               slave->islost = FALSE;
             }
           } else if (!slave->islost) {
-            ecx_statecheck(&soem_->ctx, slaveix, EC_STATE_OPERATIONAL,
+            ecx_statecheck(&soem_->ctx, slave_index, EC_STATE_OPERATIONAL,
                            EC_TIMEOUTRET);
             if (slave->state == EC_STATE_NONE) {
               slave->islost = TRUE;
@@ -686,7 +688,7 @@ void EtherCATComm::Ecatcheck() {
         }
         if (slave->islost) {
           if (slave->state <= EC_STATE_INIT) {
-            if (ecx_recover_slave(&soem_->ctx, slaveix, kEcTimeoutMon)) {
+            if (ecx_recover_slave(&soem_->ctx, slave_index, kEcTimeoutMon)) {
               slave->islost = FALSE;
               is_connected_ = true;
             }
@@ -717,7 +719,7 @@ bool EtherCATComm::InputBin(const char* fname, int* length) {
 
   while (((c = fgetc(fp.get())) != EOF) &&
          (cc < static_cast<int>(kFirmwareBufferSize))) {
-    file_buffer_[cc++] = (uint8_t)c;
+    file_buffer_[cc++] = static_cast<uint8_t>(c);
   }
 
   *length = cc;
@@ -896,7 +898,7 @@ FirmwareUpdateError EtherCATComm::BootUpdate(
   }
 
   int filesize = 0;
-  int slave = 1;
+  const uint16_t slave = 1;
   // Normal communication stays unavailable until the post-update reconnect.
   inOP_ = 0;
   StopThreads();
@@ -939,7 +941,7 @@ FirmwareUpdateError EtherCATComm::BootUpdate(
         soem_->ctx.FOEhook = &EtherCATComm::FoeProgressHook;
         foe_instance_ = this;
         update_result = ecx_FOEwrite(&soem_->ctx, slave, file_name, 0, filesize,
-                                     &file_buffer_, EC_TIMEOUTSTATE * 1000);
+                                     file_buffer_, EC_TIMEOUTSTATE * 1000);
       }
       if (update_result <= 0) {
         GHAND_LOG_ERROR("Firmware FoE transfer failed slave=" << slave
@@ -1231,8 +1233,9 @@ SdkError EtherCATComm::ZeroTactile(uint16_t slave) {
 namespace {
 
 std::vector<float> ParseResultantForce(const uint8_t* data) {
-  return {static_cast<int8_t>(data[0]) / 10.0f,
-          static_cast<int8_t>(data[2]) / 10.0f, data[4] / 10.0f};
+  return {static_cast<float>(static_cast<int8_t>(data[0])) / 10.0f,
+          static_cast<float>(static_cast<int8_t>(data[2])) / 10.0f,
+          static_cast<float>(data[4]) / 10.0f};
 }
 
 std::vector<float> ParseSampleForces(const uint8_t* data, int sensor_count) {

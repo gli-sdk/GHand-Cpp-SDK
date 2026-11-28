@@ -31,6 +31,7 @@ typedef LARGE_INTEGER PHYSICAL_ADDRESS;
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -88,16 +89,18 @@ bool LooksLikeConfigAck(const uint8_t* data, size_t size, uint8_t func_code) {
 }
 
 std::map<uint32_t, uint8_t> CommonBitrateCodes() {
-  return {{1000000, 0x0}, {800000, 0x1}, {500000, 0x2}, {400000, 0x3},
-          {250000, 0x4},  {200000, 0x5}, {125000, 0x6}, {100000, 0x7},
-          {50000, 0x8},   {40000, 0x9},  {25000, 0xA},  {20000, 0xB},
-          {15000, 0xC},   {10000, 0xD},  {5000, 0xE}};
+  return {{1000000, uint8_t{0x0}}, {800000, uint8_t{0x1}}, {500000, uint8_t{0x2}},
+          {400000, uint8_t{0x3}},  {250000, uint8_t{0x4}}, {200000, uint8_t{0x5}},
+          {125000, uint8_t{0x6}},  {100000, uint8_t{0x7}}, {50000, uint8_t{0x8}},
+          {40000, uint8_t{0x9}},   {25000, uint8_t{0xA}},  {20000, uint8_t{0xB}},
+          {15000, uint8_t{0xC}},   {10000, uint8_t{0xD}},  {5000, uint8_t{0xE}}};
 }
 
 std::map<uint32_t, uint8_t> CommonDataBitrateCodes() {
-  return {{5000000, 0x0}, {4000000, 0x1}, {2000000, 0x2}, {1000000, 0x3},
-          {800000, 0x4},  {500000, 0x5},  {400000, 0x6},  {250000, 0x7},
-          {200000, 0x8},  {125000, 0x9},  {100000, 0xA}};
+  return {{5000000, uint8_t{0x0}}, {4000000, uint8_t{0x1}}, {2000000, uint8_t{0x2}},
+          {1000000, uint8_t{0x3}}, {800000, uint8_t{0x4}},  {500000, uint8_t{0x5}},
+          {400000, uint8_t{0x6}},  {250000, uint8_t{0x7}},  {200000, uint8_t{0x8}},
+          {125000, uint8_t{0x9}},  {100000, uint8_t{0xA}}};
 }
 
 uint8_t DlcLength(uint8_t len) {
@@ -153,7 +156,10 @@ std::string ByteArrayString(const BYTE* data, size_t size) {
 
 bool IsZqwlVidPid(const std::string& hardware_id) {
   std::string upper = hardware_id;
-  std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
+  std::transform(upper.begin(), upper.end(), upper.begin(),
+                 [](unsigned char c) {
+                   return static_cast<char>(std::toupper(c));
+                 });
   return upper.find("VID_3562") != std::string::npos &&
          (upper.find("PID_0100") != std::string::npos ||
           upper.find("PID_0101") != std::string::npos ||
@@ -205,7 +211,10 @@ void AddSerialByIdZqwl(std::vector<std::string>* values) {
   while ((entry = readdir(dir)) != nullptr) {
     std::string name(entry->d_name);
     std::string upper = name;
-    std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
+    std::transform(upper.begin(), upper.end(), upper.begin(),
+                   [](unsigned char c) {
+                     return static_cast<char>(std::toupper(c));
+                   });
     if (upper.find("ZQWL") != std::string::npos) {
       AddUnique(values, dir_path + "/" + name);
     }
@@ -419,10 +428,8 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
 
     COMMTIMEOUTS timeouts;
     memset(&timeouts, 0, sizeof(timeouts));
-    timeouts.ReadIntervalTimeout = 20;
-    timeouts.ReadTotalTimeoutConstant = 20;
     timeouts.WriteTotalTimeoutConstant = 1000;
-    SetCommTimeouts(handle_, &timeouts);
+    if (!SetCommTimeouts(handle_, &timeouts)) return false;
     PurgeInputBuffer();
     return true;
 #else
@@ -666,6 +673,16 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
   }
 
   bool ReadBytes(uint8_t* data, size_t size, int timeout_ms) {
+#ifdef _WIN32
+    if (timeout_ms < 0) return false;
+    COMMTIMEOUTS timeouts{};
+    if (!GetCommTimeouts(handle_, &timeouts)) return false;
+    // Return buffered bytes immediately, or wait for the first byte.
+    timeouts.ReadIntervalTimeout = MAXDWORD;
+    timeouts.ReadTotalTimeoutMultiplier = timeout_ms == 0 ? 0 : MAXDWORD;
+    timeouts.ReadTotalTimeoutConstant = static_cast<DWORD>(timeout_ms);
+    if (!SetCommTimeouts(handle_, &timeouts)) return false;
+#endif
     size_t read_total = 0;
     while (read_total < size) {
 #ifdef _WIN32

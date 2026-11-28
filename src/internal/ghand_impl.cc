@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -181,10 +182,13 @@ ResultOf<std::vector<ConnectedHand>> GHandImpl::ConnectToDevice(
         for (const auto& name : config_names) {
           std::string dev_lower = dev_name;
           std::string cfg_lower = name;
+          const auto to_lower = [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+          };
           std::transform(dev_lower.begin(), dev_lower.end(), dev_lower.begin(),
-                         ::tolower);
+                         to_lower);
           std::transform(cfg_lower.begin(), cfg_lower.end(), cfg_lower.begin(),
-                         ::tolower);
+                         to_lower);
           if (dev_lower == cfg_lower) {
             name_matched = true;
             break;

@@ -128,7 +128,9 @@ std::string ByteArrayString(const BYTE* data, size_t size) {
 bool IsLikelyUsbSerialAdapter(const std::string& name) {
   std::string upper_name = name;
   std::transform(upper_name.begin(), upper_name.end(), upper_name.begin(),
-                 [](unsigned char c) { return std::toupper(c); });
+                 [](unsigned char c) {
+                   return static_cast<char>(std::toupper(c));
+                 });
 
   return upper_name.find("USB") != std::string::npos ||
          upper_name.find("CH340") != std::string::npos ||
@@ -348,15 +350,14 @@ SdkError RS485Comm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
   return SdkError::OK;
 }
 
-bool RS485Comm::ProbeLite1Slave(int sid) {
+bool RS485Comm::ProbeLite1Slave(uint16_t sid) {
   uint16_t hand_type = 0;
   if (ReadInputRegisters(sid, 0x1012, 1, &hand_type) != 1) return false;
   const uint8_t type = static_cast<uint8_t>(hand_type & 0xFF);
   return type == 1 || type == 2;
 }
 
-bool RS485Comm::ProbeSlave(int sid, int attempt,
-                           const std::string& device_name) {
+bool RS485Comm::ProbeSlave(uint16_t sid) {
   if (config_.product_type == ProductType::GHandLite1) {
     return ProbeLite1Slave(sid);
   }
@@ -399,8 +400,8 @@ int RS485Comm::Connect(const std::string& device_name, uint8_t slave_id,
   }
 #endif
 
-  const int slave_ids[] = {slave_id == 0 ? 0x31 : static_cast<int>(slave_id),
-                           0x32};
+  const uint16_t slave_ids[] = {
+      slave_id == 0 ? uint16_t{0x31} : uint16_t{slave_id}, 0x32};
   const int slave_id_count = slave_id == 0 ? 2 : 1;
   int baud_rate = 0;
   if (!ResolveRS485Baudrate(baudrate_gear, &baud_rate)) {
@@ -440,28 +441,15 @@ int RS485Comm::Connect(const std::string& device_name, uint8_t slave_id,
                                                      << baud_rate << " baud");
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-  for (int attempt = 0; attempt < 1; ++attempt) {
-    int tried_ids[2] = {0, 0};
-    int tried_count = 0;
-    for (int i = 0; i < slave_id_count; ++i) {
-      int sid = slave_ids[i];
-      bool already_tried = false;
-      for (int i = 0; i < tried_count; ++i) {
-        if (tried_ids[i] == sid) {
-          already_tried = true;
-          break;
-        }
-      }
-      if (already_tried) continue;
-      tried_ids[tried_count++] = sid;
-      if (ProbeSlave(sid, attempt, device_name)) {
-        connected_.store(true);
-        ConnectedHand hand;
-        hand.slave_index = static_cast<uint16_t>(sid);
-        hand.device_info = GetDeviceInfo(sid);
-        hand.hand_type = GetHandType(sid);
-        hands_[sid] = hand;
-      }
+  for (int i = 0; i < slave_id_count; ++i) {
+    const uint16_t sid = slave_ids[i];
+    if (ProbeSlave(sid)) {
+      connected_.store(true);
+      ConnectedHand hand;
+      hand.slave_index = sid;
+      hand.device_info = GetDeviceInfo(sid);
+      hand.hand_type = GetHandType(sid);
+      hands_[sid] = hand;
     }
   }
 
