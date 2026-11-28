@@ -17,8 +17,6 @@
 namespace ghand {
 namespace internal {
 
-constexpr uint16_t kHandFeedbackRegister = 0x1051;
-
 size_t JointCommandBytes(JointCommandFormat format);
 size_t HandFeedbackBytes(const HandFeedbackFormat& format);
 

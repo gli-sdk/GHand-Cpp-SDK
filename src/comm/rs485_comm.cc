@@ -66,6 +66,7 @@ inline int modbus_write_registers(modbus_t*, int, int, const uint16_t*) {
 #include "callback_guard.h"
 #include "ghand/logging.h"
 #include "logging_macros.h"
+#include "protocol_constants.h"
 #include "register_codec.h"
 
 namespace ghand {
@@ -169,9 +170,6 @@ std::string NormalizeWindowsComPort(const std::string& name) {
 
 namespace {
 
-const int kBaudrateConfigRegister = 0x0004;
-const int kSlaveIdRegister = 0x0003;
-const int kClearFaultRegister = 0x001F;
 const uint8_t kDefaultBaudrateGear = 0x05;
 
 bool ResolveRS485Baudrate(uint8_t baudrate_gear, int* baudrate) {
@@ -332,9 +330,10 @@ SdkError RS485Comm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   SdkError error = CheckModbusCount(
-      WriteRegister(slave, kSlaveIdRegister, (new_slave_id << 8) | 1), 1);
+      WriteRegister(slave, protocol::kSlaveIdRegister,
+                    (new_slave_id << 8) | 1), 1);
   if (error != SdkError::OK) return error;
-  error = WaitInputResult(new_slave_id, 0x1029);
+  error = WaitInputResult(new_slave_id, protocol::kSetSlaveIdResultRegister);
   if (error != SdkError::OK) return error;
   std::lock_guard<std::mutex> hands_lock(hands_mutex_);
   auto hand = hands_[slave];
@@ -352,7 +351,8 @@ SdkError RS485Comm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
 
 bool RS485Comm::ProbeLite1Slave(uint16_t sid) {
   uint16_t hand_type = 0;
-  if (ReadInputRegisters(sid, 0x1012, 1, &hand_type) != 1) return false;
+  if (ReadInputRegisters(sid, protocol::kHandTypeRegister,
+                         1, &hand_type) != 1) return false;
   const uint8_t type = static_cast<uint8_t>(hand_type & 0xFF);
   return type == 1 || type == 2;
 }
@@ -363,12 +363,13 @@ bool RS485Comm::ProbeSlave(uint16_t sid) {
   }
 
   uint16_t value = 0;
-  if (ReadHoldingRegisters(sid, kSlaveIdRegister, 1, &value) != 1) return false;
-  if (WriteRegister(sid, 0x0000, 1) == 1 &&
+  if (ReadHoldingRegisters(sid, protocol::kSlaveIdRegister, 1, &value) != 1) return false;
+  if (WriteRegister(sid, protocol::kConnectionControlRegister, 1) == 1 &&
       WaitConnectionState([this, sid](uint16_t* value) {
-        return ReadInputRegisters(sid, 0x1047, 1, value) == 1;
+        return ReadInputRegisters(sid, protocol::kConnectionStateRegister, 1,
+                                  value) == 1;
       }) &&
-      WaitInputResult(sid, 0x1026) == SdkError::OK) {
+      WaitInputResult(sid, protocol::kConnectResultRegister) == SdkError::OK) {
     return true;
   }
   return false;
@@ -470,7 +471,9 @@ int RS485Comm::Disconnect() {
     std::lock_guard<std::mutex> io_lock(io_mutex_);
     if (ctx_ && IsConnected() &&
         config_.product_type != ProductType::GHandLite1) {
-      for (uint16_t slave : TargetSlaves(0)) WriteRegister(slave, 0x0000, 2);
+      for (uint16_t slave : TargetSlaves(0)) {
+        WriteRegister(slave, protocol::kConnectionControlRegister, 2);
+      }
     }
     CloseContext();
   }
@@ -492,9 +495,11 @@ DeviceInfo RS485Comm::GetDeviceInfo(uint16_t slave) {
   DeviceInfo info;
   if (!IsConnected()) return info;
   std::vector<uint8_t> bytes;
-  if (ReadInputRegistersBytes(slave, 0x100A, 8, &bytes) == SdkError::OK)
+  if (ReadInputRegistersBytes(slave, protocol::kDeviceNameRegister,
+                              8, &bytes) == SdkError::OK)
     info.device_name = ParseDeviceName(bytes.data(), bytes.size());
-  if (ReadInputRegistersBytes(slave, 0x1000, 10, &bytes) == SdkError::OK)
+  if (ReadInputRegistersBytes(slave, protocol::kSerialNumberRegister,
+                              10, &bytes) == SdkError::OK)
     info.serial_number = ParseAsciiSerialNumber(bytes.data(), bytes.size());
   auto version = [this, slave](int addr) -> std::string {
     std::vector<uint8_t> bytes;
@@ -506,18 +511,25 @@ DeviceInfo RS485Comm::GetDeviceInfo(uint16_t slave) {
   };
   const bool lite1 = config_.product_type == ProductType::GHandLite1;
   if (lite1) {
-    info.software_version = version(0x1019);
-    info.tactile_sensor_version = version(0x101B);
-    info.motor_driver_version = version(0x101C);
-    info.firmware_package_version = version(0x101D);
+    info.software_version = version(protocol::kSoftwareVersionRegister);
+    info.tactile_sensor_version =
+        version(protocol::kTactileSensorVersionRegister);
+    info.motor_driver_version = version(protocol::kMotorDriverVersionRegister);
+    info.firmware_package_version =
+        version(protocol::kFirmwarePackageVersionRegister);
   } else {
-    info.software_version = version(0x1019);
-    info.position_sensor_version = version(0x101A);
-    info.tactile_sensor_version = version(0x101B);
-    info.motor_driver_version = version(0x101C);
-    info.firmware_package_version = version(0x101D);
-    info.thumb_tactile_sensor_version = version(0x101E);
-    info.finger_tactile_sensor_version = version(0x101F);
+    info.software_version = version(protocol::kSoftwareVersionRegister);
+    info.position_sensor_version =
+        version(protocol::kPositionSensorVersionRegister);
+    info.tactile_sensor_version =
+        version(protocol::kTactileSensorVersionRegister);
+    info.motor_driver_version = version(protocol::kMotorDriverVersionRegister);
+    info.firmware_package_version =
+        version(protocol::kFirmwarePackageVersionRegister);
+    info.thumb_tactile_sensor_version =
+        version(protocol::kThumbTactileVersionRegister);
+    info.finger_tactile_sensor_version =
+        version(protocol::kFingerTactileVersionRegister);
   }
   return info;
 }
@@ -526,7 +538,8 @@ HandType RS485Comm::GetHandType(uint16_t slave) {
   if (!IsConnected()) return HandType::NONE;
 
   std::vector<uint8_t> bytes;
-  if (ReadInputRegistersBytes(slave, 0x1012, 1, &bytes) != SdkError::OK) {
+  if (ReadInputRegistersBytes(slave, protocol::kHandTypeRegister,
+                              1, &bytes) != SdkError::OK) {
     GHAND_LOG_ERROR("Failed to read hand type");
     return HandType::NONE;
   }
@@ -582,10 +595,11 @@ SdkError RS485Comm::SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) {
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
   const SdkError error = CheckModbusCount(
-      WriteRegister(slave, kBaudrateConfigRegister, (baudrate_gear << 8) | 1),
+      WriteRegister(slave, protocol::kBaudrateConfigRegister,
+                    (baudrate_gear << 8) | 1),
       1);
   if (error != SdkError::OK) return error;
-  return WaitInputResult(slave, 0x102A);
+  return WaitInputResult(slave, protocol::kSetBaudrateResultRegister);
 }
 
 SdkError RS485Comm::Stop(uint16_t slave) {
@@ -663,7 +677,7 @@ SdkError RS485Comm::AccessParameters(uint16_t slave, int command_addr,
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   const int count = static_cast<int>(values->size());
   // PID command 0x0021 uses input mailbox 0x102B.
-  const int mailbox_addr = command_addr + 0x100A;
+  const int mailbox_addr = command_addr + protocol::kCommandResultRegisterOffset;
   uint16_t baseline = 0;
   SdkError error = CheckModbusCount(
       ReadInputRegisters(slave, mailbox_addr, 1, &baseline), 1);
@@ -699,7 +713,8 @@ SdkError RS485Comm::GetPidParameters(uint16_t slave,
   if (!values) return SdkError::INVALID_ARGUMENT;
   std::vector<uint16_t> parameters(39);
   const SdkError error =
-      AccessParameters(slave, 0x0021, 0x0315, &parameters, false);
+      AccessParameters(slave, protocol::kPidCommandRegister,
+                          protocol::kPidParametersRegister, &parameters, false);
   if (error != SdkError::OK) return error;
   *values = std::move(parameters);
   return SdkError::OK;
@@ -709,7 +724,8 @@ SdkError RS485Comm::SetPidParameters(uint16_t slave,
                                      const std::vector<uint16_t>& values) {
   if (values.size() != 39) return SdkError::INVALID_ARGUMENT;
   auto parameters = values;
-  return AccessParameters(slave, 0x0021, 0x0315, &parameters, true);
+  return AccessParameters(slave, protocol::kPidCommandRegister,
+                          protocol::kPidParametersRegister, &parameters, true);
 }
 
 // System operations
@@ -733,11 +749,13 @@ SdkError RS485Comm::ClearFault(uint16_t slave) {
   modbus_set_slave(ctx_, slave);
   uint16_t baseline = 0;
   int previous = -1;
-  if (ReadInputRegisters(slave, 0x1027, 1, &baseline) == 1) previous = baseline;
+  if (ReadInputRegisters(slave, protocol::kClearFaultResultRegister, 1,
+                         &baseline) == 1)
+    previous = baseline;
   const SdkError error =
-      CheckModbusCount(WriteRegister(slave, kClearFaultRegister, 0x0001), 1);
+      CheckModbusCount(WriteRegister(slave, protocol::kClearFaultRegister, 0x0001), 1);
   if (error != SdkError::OK) return error;
-  return WaitInputResult(slave, 0x1027, previous);
+  return WaitInputResult(slave, protocol::kClearFaultResultRegister, previous);
 }
 
 // Tactile sensor
@@ -777,11 +795,13 @@ SdkError RS485Comm::WriteTactileControl(uint16_t slave, uint16_t command) {
   modbus_set_slave(ctx_, slave);
   int previous = -1;
   uint16_t baseline = 0;
-  if (ReadInputRegisters(slave, 0x1028, 1, &baseline) == 1) previous = baseline;
+  if (ReadInputRegisters(slave, protocol::kTactileControlResultRegister, 1,
+                         &baseline) == 1)
+    previous = baseline;
   const SdkError error = CheckModbusCount(
       WriteRegister(slave, config_.tactile_control_register, command), 1);
   if (error != SdkError::OK) return error;
-  return WaitInputResult(slave, 0x1028, previous);
+  return WaitInputResult(slave, protocol::kTactileControlResultRegister, previous);
 }
 
 SdkError RS485Comm::WaitInputResult(uint16_t slave, int addr, int baseline) {
@@ -839,7 +859,8 @@ HandData RS485Comm::GetHandInfo(uint16_t slave, bool* ok) {
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
   uint16_t regs[14] = {0};
-  if (ReadInputRegisters(slave, kHandFeedbackRegister, register_count, regs) !=
+  if (ReadInputRegisters(slave, protocol::kHandFeedbackRegister,
+                         register_count, regs) !=
       register_count) {
     GHAND_LOG_ERROR("Failed to read hand info registers");
     return HandData{};
@@ -856,12 +877,13 @@ std::map<TactileSensorId, TactileData> RS485Comm::GetTactileData(
   std::lock_guard<std::mutex> io_lock(io_mutex_);
   modbus_set_slave(ctx_, slave);
   uint16_t regs[16] = {0};
-  if (ReadInputRegisters(slave, 0x111A, 16, regs) != 16) {
+  if (ReadInputRegisters(slave, protocol::kTactileFeedbackRegister,
+                         16, regs) != 16) {
     GHAND_LOG_ERROR("Failed to read tactile registers");
     return data;
   }
 
-  int current_addr = 0x111A + 16;
+  int current_addr = protocol::kTactileFeedbackRegister + 16;
   for (size_t i = 0; i < config_.tactile_regions.size(); ++i) {
     const auto& region = config_.tactile_regions[i];
     int dist_regs = (region.sensor_count * 3 + 1) / 2;
@@ -1019,7 +1041,8 @@ SdkError RS485Comm::GetHandStateMachine(uint16_t slave,
   if (slave == 0 || TargetSlaves(slave).empty() || state == nullptr)
     return SdkError::INVALID_ARGUMENT;
   std::vector<uint8_t> bytes;
-  const SdkError error = ReadInputRegistersBytes(slave, 0x1048, 1, &bytes);
+  const SdkError error = ReadInputRegistersBytes(
+      slave, protocol::kHandRuntimeStateRegister, 1, &bytes);
   if (error != SdkError::OK) return error;
   if (bytes.size() < 2) return SdkError::PROTOCOL_ERROR;
   *state = static_cast<HandRuntimeState>(bytes[1]);

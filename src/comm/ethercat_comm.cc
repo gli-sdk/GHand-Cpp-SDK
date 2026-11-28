@@ -52,9 +52,11 @@ namespace internal {
 constexpr uint16_t kSdoDeviceName = 0x1008;
 constexpr uint16_t kSdoHandType = 0x2001;
 constexpr uint16_t kSdoFaultClear = 0x2002;
+constexpr uint16_t kSdoStallToleranceIndex = 0x2003;
 constexpr uint16_t kSdoTactileControl = 0x2004;
 constexpr uint16_t kSdoFirmwareUpdate = 0x2005;
 constexpr uint16_t kSdoFirmwareInfo = 0x2007;
+constexpr uint16_t kSdoPidParametersIndex = 0x2008;
 constexpr uint16_t kSdoSerialNumber = 0x2009;
 constexpr uint16_t kSdoRuntimeState = 0x200A;
 constexpr int kRuntimeStatePollUs = 50000;
@@ -1542,11 +1544,11 @@ SdkError EtherCATComm::GetStallTolerances(uint16_t slave,
   if (!IsConnected()) return SdkError::NOT_CONNECTED;
   if (slave == 0 || TargetSlaves(slave).empty() || !values)
     return SdkError::INVALID_ARGUMENT;
-  SdkError error = ExecuteSdoCommand(slave, 0x2003, 0xA2, 2, 3, 4);
+  SdkError error = ExecuteSdoCommand(slave, kSdoStallToleranceIndex, 0xA2, 2, 3, 4);
   if (error != SdkError::OK) return error;
   uint8_t bytes[13] = {};
   int size = 13;
-  if (SDORead(slave, 0x2003, 1, &size, bytes, EC_TIMEOUTRXM) <= 0)
+  if (SDORead(slave, kSdoStallToleranceIndex, 1, &size, bytes, EC_TIMEOUTRXM) <= 0)
     return SdkError::TRANSPORT_ERROR;
   if (size != 13) return SdkError::PROTOCOL_ERROR;
   values->clear();
@@ -1566,7 +1568,7 @@ SdkError EtherCATComm::SetStallTolerances(
     if (it == values.end()) return SdkError::INVALID_ARGUMENT;
     bytes.push_back(it->second);
   }
-  return WriteSdoParameters(slave, 0x2003, bytes);
+  return WriteSdoParameters(slave, kSdoStallToleranceIndex, bytes);
 }
 
 SdkError EtherCATComm::GetPidParameters(uint16_t slave,
@@ -1574,11 +1576,11 @@ SdkError EtherCATComm::GetPidParameters(uint16_t slave,
   if (!IsConnected()) return SdkError::NOT_CONNECTED;
   if (slave == 0 || TargetSlaves(slave).empty() || !values)
     return SdkError::INVALID_ARGUMENT;
-  SdkError error = ExecuteSdoCommand(slave, 0x2008, 0xA2, 2, 3, 4);
+  SdkError error = ExecuteSdoCommand(slave, kSdoPidParametersIndex, 0xA2, 2, 3, 4);
   if (error != SdkError::OK) return error;
   uint8_t bytes[78] = {};
   int size = 78;
-  if (SDORead(slave, 0x2008, 1, &size, bytes, EC_TIMEOUTRXM) <= 0)
+  if (SDORead(slave, kSdoPidParametersIndex, 1, &size, bytes, EC_TIMEOUTRXM) <= 0)
     return SdkError::TRANSPORT_ERROR;
   if (size != 78) return SdkError::PROTOCOL_ERROR;
   values->clear();
@@ -1597,7 +1599,7 @@ SdkError EtherCATComm::SetPidParameters(uint16_t slave,
     bytes.push_back(static_cast<uint8_t>(value));
     bytes.push_back(static_cast<uint8_t>(value >> 8));
   }
-  return WriteSdoParameters(slave, 0x2008, bytes);
+  return WriteSdoParameters(slave, kSdoPidParametersIndex, bytes);
 }
 
 std::vector<ConnectedHand> EtherCATComm::GetConnectedHands() {

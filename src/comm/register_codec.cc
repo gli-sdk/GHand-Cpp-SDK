@@ -3,6 +3,8 @@
 
 #include "register_codec.h"
 
+#include "protocol_constants.h"
+
 namespace ghand {
 namespace internal {
 
@@ -65,7 +67,8 @@ bool GetJointInputSpan(const ProductConfig& config, uint16_t* start_addr,
       !start_addr || !count || config.valid_joints.empty())
     return false;
   *start_addr = static_cast<uint16_t>(
-      kHandFeedbackRegister + HandFeedbackBytes(config.hand_feedback_format) / 2);
+      protocol::kHandFeedbackRegister +
+      HandFeedbackBytes(config.hand_feedback_format) / 2);
   *count = static_cast<int>(config.valid_joints.size() * 5);
   return true;
 }

@@ -14,14 +14,12 @@
 #include "callback_guard.h"
 #include "ghand/logging.h"
 #include "logging_macros.h"
+#include "protocol_constants.h"
 #include "register_codec.h"
 
 namespace ghand {
 namespace internal {
 
-static const int kBaudrateConfigRegister = 0x0004;
-static const int kSlaveIdRegister = 0x0003;
-static const int kClearFaultRegister = 0x001F;
 
 struct CANFDBaudrateConfig {
   uint32_t bitrate;
@@ -272,14 +270,16 @@ bool CANFDComm::DetectNode(uint8_t slave_id, int timeout_ms) {
 }
 
 bool CANFDComm::EstablishConnection(uint8_t slave, int timeout_ms) {
-  if (WriteSingleRegister(slave, 0x0000, 1, timeout_ms) != SdkError::OK) {
+  if (WriteSingleRegister(slave, protocol::kConnectionControlRegister,
+                          1, timeout_ms) != SdkError::OK) {
     GHAND_LOG_WARNING("CANFD connect write failed for slave 0x"
                       << std::hex << static_cast<int>(slave) << std::dec);
     return false;
   }
   if (!WaitConnectionState([this, slave](uint16_t* value) {
         std::vector<uint8_t> bytes;
-        if (ReadInputBytes(slave, 0x1047, 1, &bytes) != SdkError::OK ||
+        if (ReadInputBytes(slave, protocol::kConnectionStateRegister, 1,
+                           &bytes) != SdkError::OK ||
             bytes.size() < 2)
           return false;
         *value = static_cast<uint16_t>((bytes[0] << 8) | bytes[1]);
@@ -289,7 +289,7 @@ bool CANFDComm::EstablishConnection(uint8_t slave, int timeout_ms) {
                       << std::hex << static_cast<int>(slave) << std::dec);
     return false;
   }
-  if (WaitInputResult(slave, 0x1026) != SdkError::OK) {
+  if (WaitInputResult(slave, protocol::kConnectResultRegister) != SdkError::OK) {
     GHAND_LOG_WARNING("CANFD connect result not successful for slave 0x"
                       << std::hex << static_cast<int>(slave) << std::dec);
     return false;
@@ -298,7 +298,7 @@ bool CANFDComm::EstablishConnection(uint8_t slave, int timeout_ms) {
 }
 
 void CANFDComm::DeleteConnection(uint16_t slave) {
-  WriteSingleRegister(slave, 0x0000, 2, 100);
+  WriteSingleRegister(slave, protocol::kConnectionControlRegister, 2, 100);
 }
 
 int CANFDComm::Connect(const std::string& device_name, uint8_t slave_id,
@@ -426,9 +426,10 @@ SdkError CANFDComm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
   if (!TargetSlaves(new_slave_id).empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   SdkError error =
-      WriteSingleRegister(slave, kSlaveIdRegister, (new_slave_id << 8) | 1);
+      WriteSingleRegister(slave, protocol::kSlaveIdRegister,
+                          (new_slave_id << 8) | 1);
   if (error != SdkError::OK) return error;
-  error = WaitInputResult(new_slave_id, 0x1029);
+  error = WaitInputResult(new_slave_id, protocol::kSetSlaveIdResultRegister);
   if (error != SdkError::OK) return error;
   std::lock_guard<std::mutex> hands_lock(hands_mutex_);
   auto hand = hands_[slave];
@@ -452,10 +453,10 @@ SdkError CANFDComm::SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) {
   if (baudrate_gear > static_cast<uint8_t>(CANFDBitTiming::TIMING_1M_5M)) {
     return SdkError::INVALID_ARGUMENT;
   }
-  SdkError error = WriteSingleRegister(slave, kBaudrateConfigRegister,
+  SdkError error = WriteSingleRegister(slave, protocol::kBaudrateConfigRegister,
                                        (baudrate_gear << 8) | 1);
   if (error != SdkError::OK) return error;
-  return WaitInputResult(slave, 0x102A);
+  return WaitInputResult(slave, protocol::kSetBaudrateResultRegister);
 }
 
 // Device info
@@ -470,9 +471,11 @@ DeviceInfo CANFDComm::GetDeviceInfo(uint16_t slave) {
   DeviceInfo info;
   if (!IsConnected()) return info;
   std::vector<uint8_t> bytes;
-  if (ReadInputBytes(slave, 0x100A, 8, &bytes) == SdkError::OK)
+  if (ReadInputBytes(slave, protocol::kDeviceNameRegister,
+                     8, &bytes) == SdkError::OK)
     info.device_name = ParseDeviceName(bytes.data(), bytes.size());
-  if (ReadInputBytes(slave, 0x1000, 10, &bytes) == SdkError::OK)
+  if (ReadInputBytes(slave, protocol::kSerialNumberRegister,
+                     10, &bytes) == SdkError::OK)
     info.serial_number = ParseAsciiSerialNumber(bytes.data(), bytes.size());
   auto version = [this, slave](int addr) -> std::string {
     std::vector<uint8_t> bytes;
@@ -484,25 +487,33 @@ DeviceInfo CANFDComm::GetDeviceInfo(uint16_t slave) {
   };
   const bool lite1 = config_.product_type == ProductType::GHandLite1;
   if (lite1) {
-    info.software_version = version(0x1019);
-    info.tactile_sensor_version = version(0x101B);
-    info.motor_driver_version = version(0x101C);
-    info.firmware_package_version = version(0x101D);
+    info.software_version = version(protocol::kSoftwareVersionRegister);
+    info.tactile_sensor_version =
+        version(protocol::kTactileSensorVersionRegister);
+    info.motor_driver_version = version(protocol::kMotorDriverVersionRegister);
+    info.firmware_package_version =
+        version(protocol::kFirmwarePackageVersionRegister);
   } else {
-    info.software_version = version(0x1019);
-    info.position_sensor_version = version(0x101A);
-    info.tactile_sensor_version = version(0x101B);
-    info.motor_driver_version = version(0x101C);
-    info.firmware_package_version = version(0x101D);
-    info.thumb_tactile_sensor_version = version(0x101E);
-    info.finger_tactile_sensor_version = version(0x101F);
+    info.software_version = version(protocol::kSoftwareVersionRegister);
+    info.position_sensor_version =
+        version(protocol::kPositionSensorVersionRegister);
+    info.tactile_sensor_version =
+        version(protocol::kTactileSensorVersionRegister);
+    info.motor_driver_version = version(protocol::kMotorDriverVersionRegister);
+    info.firmware_package_version =
+        version(protocol::kFirmwarePackageVersionRegister);
+    info.thumb_tactile_sensor_version =
+        version(protocol::kThumbTactileVersionRegister);
+    info.finger_tactile_sensor_version =
+        version(protocol::kFingerTactileVersionRegister);
   }
   return info;
 }
 
 HandType CANFDComm::GetHandType(uint16_t slave) {
   std::vector<uint8_t> bytes;
-  if (ReadInputBytes(slave, 0x1012, 1, &bytes) != SdkError::OK) {
+  if (ReadInputBytes(slave, protocol::kHandTypeRegister,
+                     1, &bytes) != SdkError::OK) {
     GHAND_LOG_ERROR("Failed to read hand type over CANFD");
     return HandType::NONE;
   }
@@ -611,7 +622,7 @@ SdkError CANFDComm::AccessParameters(uint16_t slave, int command_addr,
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   const int count = static_cast<int>(values->size());
   // PID command 0x0021 uses input mailbox 0x102B.
-  const int mailbox_addr = command_addr + 0x100A;
+  const int mailbox_addr = command_addr + protocol::kCommandResultRegisterOffset;
   std::vector<uint8_t> bytes;
   const SdkError read_error = ReadInputBytes(slave, mailbox_addr, 1, &bytes);
   if (read_error != SdkError::OK) return read_error;
@@ -646,7 +657,8 @@ SdkError CANFDComm::GetPidParameters(uint16_t slave,
   if (!values) return SdkError::INVALID_ARGUMENT;
   std::vector<uint16_t> parameters(39);
   const SdkError error =
-      AccessParameters(slave, 0x0021, 0x0315, &parameters, false);
+      AccessParameters(slave, protocol::kPidCommandRegister,
+                          protocol::kPidParametersRegister, &parameters, false);
   if (error != SdkError::OK) return error;
   *values = std::move(parameters);
   return SdkError::OK;
@@ -656,7 +668,8 @@ SdkError CANFDComm::SetPidParameters(uint16_t slave,
                                      const std::vector<uint16_t>& values) {
   if (values.size() != 39) return SdkError::INVALID_ARGUMENT;
   auto parameters = values;
-  return AccessParameters(slave, 0x0021, 0x0315, &parameters, true);
+  return AccessParameters(slave, protocol::kPidCommandRegister,
+                          protocol::kPidParametersRegister, &parameters, true);
 }
 
 // System operations
@@ -678,13 +691,14 @@ SdkError CANFDComm::ClearFault(uint16_t slave) {
   if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
   int previous = -1;
   std::vector<uint8_t> bytes;
-  if (ReadInputBytes(slave, 0x1027, 1, &bytes) == SdkError::OK &&
+  if (ReadInputBytes(slave, protocol::kClearFaultResultRegister, 1,
+                     &bytes) == SdkError::OK &&
       bytes.size() >= 2)
     previous = (bytes[0] << 8) | bytes[1];
   const SdkError error =
-      WriteSingleRegister(slave, kClearFaultRegister, 0x0001);
+      WriteSingleRegister(slave, protocol::kClearFaultRegister, 0x0001);
   if (error != SdkError::OK) return error;
-  return WaitInputResult(slave, 0x1027, previous);
+  return WaitInputResult(slave, protocol::kClearFaultResultRegister, previous);
 }
 
 // Tactile sensor
@@ -693,13 +707,14 @@ SdkError CANFDComm::WriteTactileControl(uint16_t slave, uint16_t command) {
   if (!IsConnected()) return SdkError::NOT_CONNECTED;
   int previous = -1;
   std::vector<uint8_t> bytes;
-  if (ReadInputBytes(slave, 0x1028, 1, &bytes) == SdkError::OK &&
+  if (ReadInputBytes(slave, protocol::kTactileControlResultRegister, 1,
+                     &bytes) == SdkError::OK &&
       bytes.size() >= 2)
     previous = (bytes[0] << 8) | bytes[1];
   const SdkError error =
       WriteSingleRegister(slave, config_.tactile_control_register, command);
   if (error != SdkError::OK) return error;
-  return WaitInputResult(slave, 0x1028, previous);
+  return WaitInputResult(slave, protocol::kTactileControlResultRegister, previous);
 }
 
 SdkError CANFDComm::OpenTactile(uint16_t slave) {
@@ -761,7 +776,8 @@ HandData CANFDComm::GetHandInfo(uint16_t slave, bool* ok) {
   const int register_count = static_cast<int>(
       HandFeedbackBytes(config_.hand_feedback_format) / 2);
   std::vector<uint8_t> bytes;
-  if (ReadInputBytes(slave, kHandFeedbackRegister, register_count, &bytes) !=
+  if (ReadInputBytes(slave, protocol::kHandFeedbackRegister,
+                     register_count, &bytes) !=
       SdkError::OK) {
     GHAND_LOG_ERROR("Failed to read hand info over CANFD");
     return HandData{};
@@ -780,7 +796,8 @@ std::map<TactileSensorId, TactileData> CANFDComm::GetTactileData(
   if (!IsConnected() || !config_.has_tactile) return data;
 
   std::vector<uint8_t> bytes;
-  if (ReadInputBytes(slave, 0x111A, 16, &bytes) != SdkError::OK) {
+  if (ReadInputBytes(slave, protocol::kTactileFeedbackRegister,
+                     16, &bytes) != SdkError::OK) {
     GHAND_LOG_ERROR("Failed to read tactile status over CANFD");
     return data;
   }
@@ -789,7 +806,7 @@ std::map<TactileSensorId, TactileData> CANFDComm::GetTactileData(
     regs.push_back(static_cast<uint16_t>((bytes[i] << 8) | bytes[i + 1]));
   }
 
-  int current_addr = 0x111A + 16;
+  int current_addr = protocol::kTactileFeedbackRegister + 16;
   for (size_t i = 0; i < config_.tactile_regions.size(); ++i) {
     const auto& region = config_.tactile_regions[i];
     int dist_regs = (region.sensor_count * 3 + 1) / 2;
@@ -948,7 +965,8 @@ SdkError CANFDComm::GetHandStateMachine(uint16_t slave,
   if (slave == 0 || TargetSlaves(slave).empty() || state == nullptr)
     return SdkError::INVALID_ARGUMENT;
   std::vector<uint8_t> bytes;
-  const SdkError error = ReadInputBytes(slave, 0x1048, 1, &bytes);
+  const SdkError error =
+      ReadInputBytes(slave, protocol::kHandRuntimeStateRegister, 1, &bytes);
   if (error != SdkError::OK) return error;
   if (bytes.size() < 2) return SdkError::PROTOCOL_ERROR;
   *state = static_cast<HandRuntimeState>(bytes[1]);
