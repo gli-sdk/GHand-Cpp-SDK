@@ -349,19 +349,7 @@ SdkError RS485Comm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
   return SdkError::OK;
 }
 
-bool RS485Comm::ProbeLite1Slave(uint16_t sid) {
-  uint16_t hand_type = 0;
-  if (ReadInputRegisters(sid, protocol::kHandTypeRegister,
-                         1, &hand_type) != 1) return false;
-  const uint8_t type = static_cast<uint8_t>(hand_type & 0xFF);
-  return type == 1 || type == 2;
-}
-
 bool RS485Comm::ProbeSlave(uint16_t sid) {
-  if (config_.product_type == ProductType::GHandLite1) {
-    return ProbeLite1Slave(sid);
-  }
-
   uint16_t value = 0;
   if (ReadHoldingRegisters(sid, protocol::kSlaveIdRegister, 1, &value) != 1) return false;
   if (WriteRegister(sid, protocol::kConnectionControlRegister, 1) == 1 &&
@@ -469,8 +457,7 @@ int RS485Comm::Disconnect() {
 
   {
     std::lock_guard<std::mutex> io_lock(io_mutex_);
-    if (ctx_ && IsConnected() &&
-        config_.product_type != ProductType::GHandLite1) {
+    if (ctx_ && IsConnected()) {
       for (uint16_t slave : TargetSlaves(0)) {
         WriteRegister(slave, protocol::kConnectionControlRegister, 2);
       }

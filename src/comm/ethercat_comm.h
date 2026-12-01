@@ -122,6 +122,7 @@ class EtherCATComm : public IComm {
   std::atomic<bool> firmware_reset_pending_{false};
 
   int expectedWKC_ = 0;
+  // Guarded by rt_context_mutex_ while the threads are running.
   int wkc_ = 0;
   int mappingdone_ = 0;
   std::atomic<int> dorun_{0};
@@ -137,6 +138,9 @@ class EtherCATComm : public IComm {
   size_t rxpdo_size_ = 0;
 
   std::mutex context_mutex_;
+  // Serializes SDO transactions and mailbox mode changes. The PDO thread
+  // must be able to service the mailbox while an SDO caller holds this lock.
+  std::mutex mailbox_mutex_;
   std::mutex rt_context_mutex_;
   FileLock device_lock_;
 

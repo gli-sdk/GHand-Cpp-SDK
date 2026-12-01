@@ -61,6 +61,8 @@ constexpr uint16_t kSdoSerialNumber = 0x2009;
 constexpr uint16_t kSdoRuntimeState = 0x200A;
 constexpr int kRuntimeStatePollUs = 50000;
 constexpr int kRuntimeStateReceiveTimeoutUs = 1000;
+constexpr int kCyclicRuntimeStateReceiveTimeoutUs = 20000;
+constexpr int kMailboxWorkLimit = 4;
 
 // SDO subindices
 
@@ -140,10 +142,13 @@ struct EtherCATComm::SoemState {
     std::chrono::steady_clock::time_point received_at;
   };
 
-  // Accessed under rt_context_mutex_ while the threads are running.
+  // Both are accessed under rt_context_mutex_ while the threads are running.
   std::unordered_map<uint16_t, RuntimeSample> runtime_samples;
+  bool recovery_pending = false;
   ecx_contextt ctx{};
   bool context_open = false;
+  // Guarded by mailbox_mutex_.
+  bool sdo_available = false;
   uint8_t io_map[4096] = {0};
   std::thread cyclic_thread;
   std::thread monitor_thread;
@@ -264,6 +269,10 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
   hands_.clear();
 
   const auto fail_connect = [this](int error) {
+    {
+      std::lock_guard<std::mutex> lock(mailbox_mutex_);
+      soem_->sdo_available = false;
+    }
     StopThreads();
     CloseContext();
     hands_.clear();
@@ -302,6 +311,10 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
   }
 
   // The hand firmware serves SDO reads only from SAFE_OP onwards.
+  {
+    std::lock_guard<std::mutex> lock(mailbox_mutex_);
+    soem_->sdo_available = true;
+  }
   for (uint16_t si = 1; si <= soem_->ctx.slavecount; ++si) {
     HandType type = GetHandType(si);
     if (type != HandType::LEFT_HAND && type != HandType::RIGHT_HAND) continue;
@@ -337,6 +350,11 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
 
   ecx_configdc(&soem_->ctx);
 
+  {
+    std::lock_guard<std::mutex> lock(mailbox_mutex_);
+    soem_->sdo_available = false;
+  }
+
   soem_->ctx.slavelist[0].state = EC_STATE_OPERATIONAL;
   ecx_writestate(&soem_->ctx, 0);
 
@@ -350,7 +368,17 @@ int EtherCATComm::Connect(const std::string& device_name, uint8_t slave_id,
     return fail_connect(-6);
   }
 
-  inOP_ = 1;
+  {
+    std::lock_guard<std::mutex> mailbox_lock(mailbox_mutex_);
+    std::lock_guard<std::mutex> rt_lock(rt_context_mutex_);
+    for (uint16_t slave = 1; slave <= soem_->ctx.slavecount; ++slave) {
+      if (soem_->ctx.slavelist[slave].mbx_proto & ECT_MBXPROT_COE) {
+        ecx_slavembxcyclic(&soem_->ctx, slave);
+      }
+    }
+    inOP_ = 1;
+    soem_->sdo_available = true;
+  }
   is_connected_ = true;
 
   return 0;
@@ -360,6 +388,10 @@ int EtherCATComm::Disconnect() {
   if (cyclic_thread_owner == this) {
     GHAND_LOG_ERROR("Disconnect EtherCAT from an application thread");
     return -1;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mailbox_mutex_);
+    soem_->sdo_available = false;
   }
   StopThreads();
   std::lock_guard<std::mutex> lock(context_mutex_);
@@ -394,6 +426,9 @@ void EtherCATComm::CloseContext() {
 }
 
 void EtherCATComm::ResetContext() {
+  std::lock_guard<std::mutex> mailbox_lock(mailbox_mutex_);
+  soem_->sdo_available = false;
+  soem_->recovery_pending = false;
   soem_->runtime_samples.clear();
   memset(&soem_->ctx, 0, sizeof(ecx_contextt));
   memset(&soem_->io_map, 0, 4096);
@@ -411,7 +446,7 @@ void EtherCATComm::ResetContext() {
 int EtherCATComm::SDORead(std::uint16_t slave, std::uint16_t index,
                           std::uint8_t subindex, int* size, void* data,
                           int timeout) {
-  if (!data || !size) {
+  if (!data || !size || cyclic_thread_owner == this) {
     return -1;
   }
 
@@ -420,7 +455,14 @@ int EtherCATComm::SDORead(std::uint16_t slave, std::uint16_t index,
 
   while (retries-- > 0) {
     {
-      std::lock_guard<std::mutex> lock(rt_context_mutex_);
+      std::lock_guard<std::mutex> mailbox_lock(mailbox_mutex_);
+      if (!soem_->sdo_available || slave == 0 ||
+          slave > soem_->ctx.slavecount) return -1;
+      std::unique_lock<std::mutex> rt_lock(rt_context_mutex_);
+      const auto& entry = soem_->ctx.slavelist[slave];
+      if (soem_->recovery_pending || entry.islost ||
+          entry.mbxhandlerstate == ECT_MBXH_LOST) return -1;
+      if (entry.mbxhandlerstate == ECT_MBXH_CYCLIC) rt_lock.unlock();
       result = ecx_SDOread(&soem_->ctx, slave, index, subindex, FALSE, size,
                            data, timeout);
       if (result > 0) break;
@@ -434,20 +476,26 @@ int EtherCATComm::SDORead(std::uint16_t slave, std::uint16_t index,
 int EtherCATComm::SDOWrite(std::uint16_t slave, std::uint16_t index,
                            std::uint8_t subindex, int size, void* data,
                            int timeout) {
-  if (!data || size <= 0) {
+  if (!data || size <= 0 || cyclic_thread_owner == this) {
     return -1;
   }
-
-  std::lock_guard<std::mutex> lock(rt_context_mutex_);
 
   int retries = 3;
   int result = -1;
 
   while (retries-- > 0) {
-    result = ecx_SDOwrite(&soem_->ctx, slave, index, subindex, FALSE, size,
-                          data, timeout);
-    if (result > 0) {
-      break;
+    {
+      std::lock_guard<std::mutex> mailbox_lock(mailbox_mutex_);
+      if (!soem_->sdo_available || slave == 0 ||
+          slave > soem_->ctx.slavecount) return -1;
+      std::unique_lock<std::mutex> rt_lock(rt_context_mutex_);
+      const auto& entry = soem_->ctx.slavelist[slave];
+      if (soem_->recovery_pending || entry.islost ||
+          entry.mbxhandlerstate == ECT_MBXH_LOST) return -1;
+      if (entry.mbxhandlerstate == ECT_MBXH_CYCLIC) rt_lock.unlock();
+      result = ecx_SDOwrite(&soem_->ctx, slave, index, subindex, FALSE, size,
+                            data, timeout);
+      if (result > 0) break;
     }
     osal_usleep(10000);
   }
@@ -541,6 +589,12 @@ void EtherCATComm::Ecatthread() {
       {
         std::lock_guard<std::mutex> lock(rt_context_mutex_);
         wkc_ = ecx_receive_processdata(&soem_->ctx, EC_TIMEOUTRET);
+        if (wkc_ != expectedWKC_) {
+          dowkccheck_++;
+        } else {
+          dowkccheck_ = 0;
+        }
+        if (inOP_) ecx_mbxhandler(&soem_->ctx, 0, kMailboxWorkLimit);
 
         const auto now = std::chrono::steady_clock::now();
         // Allow up to three polling rounds, accounting for round-robin sampling.
@@ -573,12 +627,6 @@ void EtherCATComm::Ecatthread() {
                        frame.state_known ? &frame.state : nullptr);
       }
 
-      if (wkc_ != expectedWKC_) {
-        dowkccheck_++;
-      } else {
-        dowkccheck_ = 0;
-      }
-
       {
         std::lock_guard<std::mutex> lock(rt_context_mutex_);
         for (const auto& hand : hands_) {
@@ -606,41 +654,73 @@ void EtherCATComm::Ecatcheck() {
     if (stop_threads_) break;
 
     if (inOP_) {
+      std::unique_lock<std::mutex> mailbox_lock(mailbox_mutex_, std::defer_lock);
       std::unique_lock<std::mutex> lock(rt_context_mutex_, std::try_to_lock);
+      if (!lock.owns_lock() || firmware_reset_pending_) continue;
 
-      if (!lock.owns_lock()) {
-        continue;
+      auto& group = soem_->ctx.grouplist[currentgroup_];
+      const bool needs_recovery = dowkccheck_ > 2 || group.docheckstate;
+      if (needs_recovery) {
+        soem_->recovery_pending = true;
+        soem_->runtime_samples.clear();
+        ecx_readstate(&soem_->ctx);
+        for (uint16_t si = 1; si <= soem_->ctx.slavecount; ++si) {
+          auto& slave = soem_->ctx.slavelist[si];
+          if (slave.group != currentgroup_ || slave.state != EC_STATE_NONE ||
+              slave.islost) continue;
+          ecx_statecheck(&soem_->ctx, si, EC_STATE_OPERATIONAL, EC_TIMEOUTRET);
+          if (slave.state == EC_STATE_NONE) {
+            slave.islost = TRUE;
+            is_connected_ = false;
+            if (slave.Ibytes) memset(slave.inputs, 0, slave.Ibytes);
+          }
+        }
       }
 
-      if (firmware_reset_pending_) continue;
-      if (dowkccheck_ <= 2 &&
-          !soem_->ctx.grouplist[currentgroup_].docheckstate) {
+      // Wait for an in-flight SDO with the PDO lock released. The pending
+      // flag prevents new SDO transactions until recovery takes both locks.
+      lock.unlock();
+      if (needs_recovery) {
+        mailbox_lock.lock();
+        lock.lock();
+        soem_->recovery_pending = false;
+      } else {
+        if (!mailbox_lock.try_lock() || !lock.try_lock()) continue;
+      }
+      if (!soem_->sdo_available) continue;
+      if (stop_threads_ || !inOP_ || firmware_reset_pending_) continue;
+      if (!needs_recovery) {
         if (!is_connected_ || wkc_ < expectedWKC_ || hands_.empty()) continue;
         const auto slave = hands_[next_hand % hands_.size()].slave_index;
         next_hand = (next_hand + 1) % hands_.size();
-        if (soem_->ctx.slavelist[slave].mbxhandlerstate == ECT_MBXH_CYCLIC) {
-          // SOEM's synchronous call would wait for cyclic mailbox processing.
+        const auto mode = soem_->ctx.slavelist[slave].mbxhandlerstate;
+        if (mode == ECT_MBXH_LOST) {
           soem_->runtime_samples.erase(slave);
           continue;
         }
+        const bool cyclic = mode == ECT_MBXH_CYCLIC;
+        if (cyclic) lock.unlock();
         uint8_t value = 0;
         int size = sizeof(value);
         const auto started = std::chrono::steady_clock::now();
         // Single attempt. SOEM applies its own timeout to mailbox transmission.
         const int wkc = ecx_SDOread(&soem_->ctx, slave, kSdoRuntimeState, 0,
                                    FALSE, &size, &value,
-                                   kRuntimeStateReceiveTimeoutUs);
+                                   cyclic ? kCyclicRuntimeStateReceiveTimeoutUs
+                                          : kRuntimeStateReceiveTimeoutUs);
         const auto finished = std::chrono::steady_clock::now();
         const bool valid = wkc > 0 && size == sizeof(value) &&
                            value <= static_cast<uint8_t>(
                                         HandRuntimeState::FIRMWARE_UPGRADE);
-        if (valid) {
+        if (cyclic) lock.lock();
+        if (valid && wkc_ >= expectedWKC_) {
           soem_->runtime_samples[slave] = {
               static_cast<HandRuntimeState>(value), finished};
         } else {
           soem_->runtime_samples.erase(slave);
         }
         lock.unlock();
+        mailbox_lock.unlock();
         const auto elapsed_us =
             std::chrono::duration_cast<std::chrono::microseconds>(
                 finished - started).count();
@@ -651,13 +731,13 @@ void EtherCATComm::Ecatcheck() {
         continue;
       }
 
-      soem_->runtime_samples.clear();
-
-      soem_->ctx.grouplist[currentgroup_].docheckstate = FALSE;
-      ecx_readstate(&soem_->ctx);
+      group.docheckstate = FALSE;
       for (slaveix = 1; slaveix <= soem_->ctx.slavecount; slaveix++) {
         const auto slave_index = static_cast<uint16_t>(slaveix);
         ec_slavet* slave = &soem_->ctx.slavelist[slave_index];
+        if (slave->islost && slave->mbxhandlerstate == ECT_MBXH_CYCLIC) {
+          slave->mbxhandlerstate = ECT_MBXH_LOST;
+        }
 
         if ((slave->group == currentgroup_) &&
             (slave->state != EC_STATE_OPERATIONAL)) {
@@ -675,17 +755,6 @@ void EtherCATComm::Ecatcheck() {
                 EC_STATE_PRE_OP) {
               slave->islost = FALSE;
             }
-          } else if (!slave->islost) {
-            ecx_statecheck(&soem_->ctx, slave_index, EC_STATE_OPERATIONAL,
-                           EC_TIMEOUTRET);
-            if (slave->state == EC_STATE_NONE) {
-              slave->islost = TRUE;
-              is_connected_ = false;
-              slave->mbxhandlerstate = ECT_MBXH_LOST;
-              if (slave->Ibytes) {
-                memset(slave->inputs, 0x00, slave->Ibytes);
-              }
-            }
           }
         }
         if (slave->islost) {
@@ -698,6 +767,10 @@ void EtherCATComm::Ecatcheck() {
             slave->islost = FALSE;
             is_connected_ = true;
           }
+        }
+        if (slave->state == EC_STATE_OPERATIONAL && !slave->islost &&
+            slave->mbxhandlerstate == ECT_MBXH_LOST) {
+          slave->mbxhandlerstate = ECT_MBXH_CYCLIC;
         }
       }
       dowkccheck_ = 0;
@@ -759,7 +832,15 @@ FirmwareUpdateError EtherCATComm::CompleteFirmwareResetHandshake(
         "Failed to switch communication state after firmware FOE transfer");
     return FirmwareUpdateError::SWITCH_COMM_STATE_FAILED;
   }
-  inOP_ = 1;
+  {
+    std::lock_guard<std::mutex> mailbox_lock(mailbox_mutex_);
+    std::lock_guard<std::mutex> rt_lock(rt_context_mutex_);
+    if (soem_->ctx.slavelist[slave].mbx_proto & ECT_MBXPROT_COE) {
+      ecx_slavembxcyclic(&soem_->ctx, slave);
+    }
+    inOP_ = 1;
+    soem_->sdo_available = true;
+  }
 
   const auto reset_ready_deadline =
       std::chrono::steady_clock::now() +
@@ -843,6 +924,7 @@ FirmwareUpdateError EtherCATComm::CompleteFirmwareResetHandshake(
 }
 
 void EtherCATComm::LogSoemErrors(const char* phase) {
+  std::lock_guard<std::mutex> mailbox_lock(mailbox_mutex_);
   std::lock_guard<std::mutex> lock(rt_context_mutex_);
   ec_errort error{};
   bool found = false;
@@ -902,7 +984,11 @@ FirmwareUpdateError EtherCATComm::BootUpdate(
   int filesize = 0;
   const uint16_t slave = 1;
   // Normal communication stays unavailable until the post-update reconnect.
-  inOP_ = 0;
+  {
+    std::lock_guard<std::mutex> lock(mailbox_mutex_);
+    soem_->sdo_available = false;
+    inOP_ = 0;
+  }
   StopThreads();
   is_connected_ = false;
   soem_->ctx.slavelist[0].state = EC_STATE_SAFE_OP;
@@ -917,7 +1003,13 @@ FirmwareUpdateError EtherCATComm::BootUpdate(
   ecx_writestate(&soem_->ctx, 0);
   ecx_statecheck(&soem_->ctx, 0, EC_STATE_INIT, EC_TIMEOUTSTATE);
 
-  soem_->ctx.slavelist[slave].mbxhandlerstate = 0;
+  auto& entry = soem_->ctx.slavelist[slave];
+  if (entry.coembxinfull) {
+    ecx_dropmbx(&soem_->ctx, reinterpret_cast<ec_mbxbuft*>(entry.coembxin));
+    entry.coembxinfull = FALSE;
+  }
+  entry.coembxin = nullptr;
+  entry.mbxhandlerstate = ECT_MBXH_NONE;
 
   soem_->ctx.slavelist[slave].state = EC_STATE_BOOT;
   ecx_writestate(&soem_->ctx, slave);

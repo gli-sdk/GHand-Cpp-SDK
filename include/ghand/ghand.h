@@ -91,22 +91,82 @@ class GHAND_API GHand {
   Result Stop();
 
   /**
-   * @brief Clear this hand's fault state
+   * @brief Send a command to disable this hand.
+   *
+   * Requires an active connection. Call from an application thread.
+   * @return Command submission status. To check the reported joint enable
+   *     state, read joints_state from GetHandData() after feedback updates.
+   *     For individual joints, read JointData::state from GetJointsData().
    */
   Result DisableHand();
+
+  /**
+   * @brief Read this hand's runtime state from the device.
+   *
+   * Requires an active connection and performs a synchronous bus read.
+   * Call from an application thread.
+   * @return State on success or the read failure in code/message.
+   */
   ResultOf<HandRuntimeState> GetHandStateMachine();
-  // All 13 active joints, in protocol joint order; EtherCAT only.
+
+  /**
+   * @brief Read stall tolerances for all 13 active joints, keyed by JointId.
+   *
+   * Performs synchronous bus I/O. Call from an application thread.
+   * @return Values on success, NOT_CONNECTED without an active connection,
+   *     or NOT_SUPPORTED on GHandLite1 or with a transport other than EtherCAT.
+   *     Device and communication failures are reported in code/message.
+   */
   ResultOf<std::map<JointId, uint8_t>> GetStallTolerances();
+
+  /**
+   * @brief Write stall tolerances on a connected EtherCAT hand other than
+   *     GHandLite1. Call from an application thread.
+   * @param values One entry for each of the 13 active joints.
+   * @return INVALID_ARGUMENT if the joint set is incorrect. Connection,
+   *     support, and device errors are reported as in GetStallTolerances().
+   */
   Result SetStallTolerances(const std::map<JointId, uint8_t>& values);
-  // 39 uint16 values (13 active joints x Kp/Ki/Kd), in protocol joint order.
-  // Supported on GHand5 over EtherCAT, RS485 and CANFD.
+
+  /**
+   * @brief Read PID parameters from the device on an application thread.
+   *
+   * Supported over EtherCAT except on GHandLite1, and on GHand5 over RS485
+   * and CANFD. Requires an active connection.
+   * @return 39 uint16 values (Kp, Ki, Kd for each of the 13 active joints in
+   *     protocol joint order) on success, or the failure in code/message.
+   */
   ResultOf<std::vector<uint16_t>> GetPidParameters();
+
+  /**
+   * @brief Write PID parameters to the device on an application thread.
+   *
+   * Has the same connection and product requirements as GetPidParameters().
+   * @param values Exactly 39 values in the order returned by GetPidParameters().
+   * @return INVALID_ARGUMENT for an incorrect value count. Other failures,
+   *     including unsupported product or transport, are reported in code/message.
+   */
   Result SetPidParameters(const std::vector<uint16_t>& values);
+
+  /**
+   * @brief Request fault clearing on this hand.
+   *
+   * Requires an active connection and performs synchronous bus I/O.
+   * Call from an application thread.
+   * @return Fault-clear command result. After feedback updates, read
+   *     GetHandData() to check the reported fault flags.
+   */
   Result ClearFault();
 
-  // Tactile sensor
+  // Tactile commands are intended for hands with tactile sensors. They require
+  // an active connection and perform synchronous bus I/O. Call from an
+  // application thread. Inspect code/message on failure (including
+  // NOT_CONNECTED if the connection is down).
+  /// @brief Enable tactile acquisition on this hand.
   Result OpenTactile();
+  /// @brief Disable tactile acquisition on this hand.
   Result CloseTactile();
+  /// @brief Send the zeroing command to this hand's tactile sensors.
   Result ZeroTactile();
 
   // Configuration
@@ -225,16 +285,41 @@ class GHAND_API Master {
                                         uint8_t slave_id,
                                         CANFDBitTiming timing);
 
+  /**
+   * @brief Close the session and clear its callback registrations.
+   *
+   * Call from an application thread outside SDK callbacks. This may wait for
+   * communication to stop. All previously returned GHand pointers are
+   * invalidated, including when the backend reports a failure.
+   * @return Success if already disconnected or if the backend closes normally.
+   *     Returns TRANSPORT_ERROR if the backend reports a failure.
+   */
   Result Disconnect();
+
+  /**
+   * @brief Return the backend's current connection flag.
+   *
+   * Can be called before Connect(). This is a snapshot. Use device I/O to
+   * verify that a specific hand is responding.
+   */
   bool IsConnected() const;
 
-  // Discovery
+  /**
+   * @brief Enumerate adapters for this Master's transport.
+   *
+   * No active connection is required. Call from an application thread.
+   * @return Adapter names usable with Connect(), mapped to descriptions.
+   *     An empty map means no adapters were reported.
+   */
   std::map<std::string, std::string> SearchAdapters();
 
-  // Hands of the current connection; the list is the snapshot taken by the
-  // Connect() that found them.
+  // Serialize hand lookup and use of borrowed pointers with Connect(),
+  // Disconnect(), and Master destruction. Each ends the pointers' lifetime.
+  /// @brief Return a copy of the current hand list, empty without a session.
   std::vector<GHand*> hands() const;
+  /// @brief Return the first hand of this type, or nullptr if absent or NONE.
   GHand* hand(HandType type) const;
+  /// @brief Return the hand with this slave index, or nullptr if absent or 0.
   GHand* hand(uint16_t slave_index) const;
 
  private:
