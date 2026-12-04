@@ -88,30 +88,21 @@ bool LooksLikeConfigAck(const uint8_t* data, size_t size, uint8_t func_code) {
          data[size - 1] == kConfigTail[1];
 }
 
-bool EncodeCustomTiming(uint32_t bitrate, uint8_t sample_point,
-                        uint8_t* timing) {
-  if (bitrate == 0) return false;
-  constexpr uint32_t kCanClockHz = 60000000;
-  for (uint8_t sjw = 0; sjw < 4; ++sjw) {
-    for (uint8_t tseg1 = 0; tseg1 < 16; ++tseg1) {
-      for (uint8_t tseg2 = 0; tseg2 < 8; ++tseg2) {
-        const uint32_t sample_tq = sjw + tseg1 + 2;
-        const uint32_t total_tq = sample_tq + tseg2 + 1;
-        if (sample_tq * 100 != sample_point * total_tq) continue;
-        const uint64_t divisor = static_cast<uint64_t>(total_tq) * bitrate;
-        const uint32_t brp = static_cast<uint32_t>(kCanClockHz / divisor);
-        if (brp == 0 || brp > 0x0400 ||
-            kCanClockHz / (total_tq * brp) != bitrate) continue;
-        timing[0] = sjw;
-        timing[1] = tseg1;
-        timing[2] = tseg2;
-        timing[3] = static_cast<uint8_t>(brp >> 8);
-        timing[4] = static_cast<uint8_t>(brp);
-        return true;
-      }
-    }
-  }
-  return false;
+const std::map<uint32_t, uint8_t>& CommonBitrateCodes() {
+  static const std::map<uint32_t, uint8_t> codes = {{1000000, uint8_t{0x0}}, {800000, uint8_t{0x1}}, {500000, uint8_t{0x2}},
+          {400000, uint8_t{0x3}},  {250000, uint8_t{0x4}}, {200000, uint8_t{0x5}},
+          {125000, uint8_t{0x6}},  {100000, uint8_t{0x7}}, {50000, uint8_t{0x8}},
+          {40000, uint8_t{0x9}},   {25000, uint8_t{0xA}},  {20000, uint8_t{0xB}},
+          {15000, uint8_t{0xC}},   {10000, uint8_t{0xD}},  {5000, uint8_t{0xE}}};
+  return codes;
+}
+
+const std::map<uint32_t, uint8_t>& CommonDataBitrateCodes() {
+  static const std::map<uint32_t, uint8_t> codes = {{5000000, uint8_t{0x0}}, {4000000, uint8_t{0x1}}, {2000000, uint8_t{0x2}},
+          {1000000, uint8_t{0x3}}, {800000, uint8_t{0x4}},  {500000, uint8_t{0x5}},
+          {400000, uint8_t{0x6}},  {250000, uint8_t{0x7}},  {200000, uint8_t{0x8}},
+          {125000, uint8_t{0x9}},  {100000, uint8_t{0xA}}};
+  return codes;
 }
 
 uint8_t DlcLength(uint8_t len) {
@@ -242,8 +233,8 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
   ~ZqwlSerialCanfdDriver() override { Close(); }
 
   int Open(const std::string& name, uint32_t bitrate, uint32_t dbitrate,
-           uint8_t bitrate_sample_point,
-           uint8_t dbitrate_sample_point) override {
+           uint8_t /*bitrate_sample_point*/,
+           uint8_t /*dbitrate_sample_point*/) override {
     Close();
     can_index_ = 0;
     std::string port_name = name;
@@ -263,8 +254,7 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
     }
 
     if (!OpenSerial(port_name)) return -1;
-    int result = ConfigureChannel(bitrate, dbitrate, bitrate_sample_point,
-                                  dbitrate_sample_point);
+    int result = ConfigureChannel(bitrate, dbitrate);
     if (result != 0) {
       Close();
       return result;
@@ -272,10 +262,7 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
     port_name_ = port_name;
     GHAND_LOG_INFO("ZQWL CANFD serial opened: "
                    << port_name << " channel=" << can_index_
-                   << " bitrate=" << bitrate << "/"
-                   << static_cast<int>(bitrate_sample_point) << "%"
-                   << " dbitrate=" << dbitrate << "/"
-                   << static_cast<int>(dbitrate_sample_point) << "%");
+                   << " bitrate=" << bitrate << " dbitrate=" << dbitrate);
     return 0;
   }
 
@@ -298,7 +285,8 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
 
   int Send(const canfd::Frame& frame) override {
     if (!IsOpen() || frame.len > 64) return -1;
-    uint8_t info1 = DlcLength(frame.len) & 0x7F;
+    const uint8_t payload_length = DlcLength(frame.len);
+    uint8_t info1 = payload_length;
     info1 |= static_cast<uint8_t>((can_index_ & 0x01) << 7);
     uint8_t info2 = 0x01;  // BRS enabled.
     info2 |= static_cast<uint8_t>(((can_index_ >> 1) & 0x03) << 3);
@@ -306,7 +294,7 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
     uint32_t frame_id = (frame.id & 0x1FFFFFFF) | 0x80000000;
 
     std::vector<uint8_t> raw;
-    raw.reserve(static_cast<size_t>(frame.len) + 8);
+    raw.reserve(static_cast<size_t>(payload_length) + 8);
     raw.push_back(kCanfdHead);
     raw.push_back(info1);
     raw.push_back(info2);
@@ -315,6 +303,7 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
     raw.push_back(static_cast<uint8_t>((frame_id >> 8) & 0xFF));
     raw.push_back(static_cast<uint8_t>(frame_id & 0xFF));
     raw.insert(raw.end(), frame.data, frame.data + frame.len);
+    raw.resize(raw.size() + (payload_length - frame.len), 0);
     raw.push_back(kCanfdTail);
     return WriteAll(raw.data(), raw.size()) ? 0 : -1;
   }
@@ -467,21 +456,22 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
 #endif
   }
 
-  int ConfigureChannel(uint32_t bitrate, uint32_t dbitrate,
-                       uint8_t bitrate_sample_point,
-                       uint8_t dbitrate_sample_point) {
-    uint8_t params[16] = {0};
-    params[0] = static_cast<uint8_t>(can_index_ & 0xFF);
-    params[1] = 0x01;
-    if (!EncodeCustomTiming(bitrate, bitrate_sample_point, params + 2) ||
-        !EncodeCustomTiming(dbitrate, dbitrate_sample_point, params + 7)) {
-      GHAND_LOG_ERROR("Unsupported ZQWL CANFD custom bit timing");
+  int ConfigureChannel(uint32_t bitrate, uint32_t dbitrate) {
+    const auto& bitrates = CommonBitrateCodes();
+    const auto& dbitrates = CommonDataBitrateCodes();
+    const auto arbitration = bitrates.find(bitrate);
+    const auto data = dbitrates.find(dbitrate);
+    if (arbitration == bitrates.end() || data == dbitrates.end()) {
+      GHAND_LOG_ERROR("Unsupported ZQWL CANFD preset bitrate pair");
       return -2;
     }
-    GHAND_LOG_DEBUG("ZQWL CANFD custom bit timing: bitrate="
-                    << bitrate << "/" << static_cast<int>(bitrate_sample_point)
-                    << "% dbitrate=" << dbitrate << "/"
-                    << static_cast<int>(dbitrate_sample_point) << "%");
+
+    uint8_t params[16] = {0};
+    params[0] = static_cast<uint8_t>(can_index_ & 0xFF);
+    params[2] = static_cast<uint8_t>((arbitration->second << 4) | data->second);
+    GHAND_LOG_DEBUG("ZQWL CANFD bit timing: mode=preset bitrate="
+                    << bitrate << " dbitrate=" << dbitrate << " payload=["
+                    << FormatHex(params, sizeof(params)) << "]");
     int result = WriteConfig(0x42, params, sizeof(params));
     if (result != 0) return result;
     std::this_thread::sleep_for(
@@ -502,9 +492,9 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
                         << FormatHex(readback, readback_size)
                         << "]; continuing without verification");
     } else {
-      // Compare channel, custom mode flag and both five-byte timing fields.
+      // Compare the preset configuration and filter flag.
       if (std::memcmp(readback + 4, params, 12) != 0) {
-        GHAND_LOG_WARNING("ZQWL custom bit timing read-back mismatch: raw ["
+        GHAND_LOG_WARNING("ZQWL bit timing read-back mismatch: raw ["
                           << FormatHex(readback, readback_size)
                           << "]; re-issuing bitrate config");
         result = WriteConfig(0x42, params, sizeof(params));
@@ -512,7 +502,7 @@ class ZqwlSerialCanfdDriver : public CANFDDriver {
         std::this_thread::sleep_for(
             std::chrono::milliseconds(kBitrateApplySettleMs));
       } else {
-        GHAND_LOG_INFO("ZQWL custom bit timing read-back confirmed");
+        GHAND_LOG_INFO("ZQWL bit timing read-back matches request");
       }
     }
 
