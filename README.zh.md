@@ -92,7 +92,7 @@ Linux 构建通过 pkg-config 使用系统 `libmodbus` 开发包。Windows
 
 | 依赖库 | 版本 | 用途 | 许可证 | GHand 中的使用方式 |
 |---------|---------|---------|---------|----------------|
-| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) | 2.0.0 | EtherCAT 主站协议栈 | GPL-3.0 / 商业双许可 | 本开源发行版使用 GPL-3.0 选项 |
+| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) | 2.0.1 | EtherCAT 主站协议栈 | GPL-3.0 / 商业双许可 | 本开源发行版使用 GPL-3.0 选项 |
 | [libmodbus](https://github.com/stephane/libmodbus) | 3.1.12 | Modbus RTU/RS485 支持 | LGPL-2.1-or-later | 动态链接 |
 | [nlohmann/json](https://github.com/nlohmann/json) | 随附头文件 | JSON 解析 | MIT | Header-only |
 | WinPcap | Developer Pack 组件 | 数据包捕获（Windows EtherCAT） | WinPcap BSD 风格许可证及附带声明 | 头文件与导入库 |
@@ -429,7 +429,6 @@ GHand-Cpp-SDK/
 │   ├── tutorial/       # 编号教程
 │   └── demo/           # 动作演示
 ├── deps/               # 随附头文件与预构建依赖
-├── dist/               # 发布程序与运行依赖
 ├── docs/               # 通信协议文档
 └── LICENSES/           # 第三方许可证与声明
 ```
@@ -453,7 +452,7 @@ GHand-Cpp-SDK/
 
 GHand C++ SDK 基于 GNU General Public License Version 3（GPL-3.0-only）发布。
 
-EtherCAT 后端使用 SOEM 2.0.0。SOEM 2.0.0 采用 GPLv3 或商业许可证双许可。本开源发行版以 GPLv3 选项使用 SOEM。
+EtherCAT 后端使用 SOEM 2.0.1。SOEM 2.0.1 采用 GPLv3 或商业许可证双许可。本开源发行版以 GPLv3 选项使用 SOEM。
 
 第三方组件保留各自许可证。详见
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `LICENSES/` 目录。

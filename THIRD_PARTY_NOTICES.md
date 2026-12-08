@@ -30,9 +30,7 @@ the official SOEM tag above.
 - Local modifications: None expected
 
 Linux:
-- Source builds use system libmodbus. The Linux bundle includes its shared
-  runtime, with versions in `dist/linux/PACKAGES.tsv` and distribution
-  notices in `dist/linux/LICENSES/packages/`.
+- Source builds use system libmodbus.
 - Debian/Ubuntu package: `libmodbus-dev`
 
 Windows:
@@ -70,33 +68,11 @@ See `LICENSES/WinPcap.txt`.
 
 ## Qt (optional tactile display)
 
-- Version: 6.9.1, Windows x64/MSVC 2022 runtime subset.
-- Location: `dist/windows/`.
-- Integration: dynamically linked Core, Gui and Widgets, with Network and Svg
-  dependencies deployed by windeployqt; the bundled DLLs and
-  plugins retain their own upstream license terms and notices.
+- Integration: dynamically linked Core, Gui and Widgets.
 - Project and licensing: https://doc.qt.io/qt-6/licensing.html
 - Corresponding upstream source: https://download.qt.io/archive/qt/6.9/6.9.1/submodules/
-- Original license texts are retained in `dist/windows/LICENSES/Qt/`;
-  deployment is documented in `dist/README.md`.
-- Runtime files are deployed from the local Qt 6.9.1 MSVC 2022 x64 installation
-  using windeployqt. Building the GUI requires a local Qt development installation.
+- Building the GUI requires a local Qt 6 development installation.
 
 ## OpenSSL
 
-On Linux, GHand uses OpenSSL for hashing support. The Linux bundle includes
-its shared runtime and distribution notices in `dist/linux/LICENSES/packages/`.
-
-Exact binary/source versions are recorded in `dist/linux/PACKAGES.tsv`.
-
-
-## Linux runtime bundle
-
-`scripts/package_linux.py` deploys local Qt 6 libraries, plugins and shared
-library dependencies to `dist/linux/`. They remain dynamically linked and
-replaceable. Exact Debian/Ubuntu binary and source package versions are in
-`PACKAGES.tsv`; copyright notices, license terms and source locations are in
-`LICENSES/packages/`, with referenced license texts in `LICENSES/common-licenses/`.
-Matching distribution sources can be obtained using
-`apt-get source <source>=<source_version>` with distribution deb-src repositories.
-The host glibc and ELF loader are not bundled.
+On Linux, GHand uses OpenSSL for hashing support.

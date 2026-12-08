@@ -94,7 +94,7 @@ dependency set.
 
 | Library | Version | Purpose | License | Usage in GHand |
 |---------|---------|---------|---------|----------------|
-| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) | 2.0.0 | EtherCAT master stack | GPL-3.0 / Commercial dual license | GPL-3.0 option is used by this open-source distribution |
+| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) | 2.0.1 | EtherCAT master stack | GPL-3.0 / Commercial dual license | GPL-3.0 option is used by this open-source distribution |
 | [libmodbus](https://github.com/stephane/libmodbus) | 3.1.12 | Modbus RTU/RS485 support | LGPL-2.1-or-later | Dynamically linked |
 | [nlohmann/json](https://github.com/nlohmann/json) | bundled header | JSON parsing | MIT | Header-only |
 | WinPcap | Developer Pack components | Packet capture (Windows EtherCAT) | WinPcap BSD-style license and incorporated notices | Headers and import libraries |
@@ -450,7 +450,6 @@ GHand-Cpp-SDK/
 |   |-- tutorial/       # Numbered tutorials
 |   `-- demo/           # Motion demos
 |-- deps/               # Bundled headers and prebuilt dependencies
-|-- dist/               # Release executables and runtime dependencies
 |-- docs/               # Communication protocol documentation
 `-- LICENSES/           # Third-party licenses and notices
 ```
@@ -475,7 +474,7 @@ See [CHANGELOG.md](CHANGELOG.md) for a detailed history of changes.
 GHand C++ SDK is distributed under the GNU General Public License Version 3
 (GPL-3.0-only).
 
-The EtherCAT backend uses SOEM 2.0.0. SOEM 2.0.0 is dual-licensed under
+The EtherCAT backend uses SOEM 2.0.1. SOEM 2.0.1 is dual-licensed under
 GPLv3 or a commercial license. This open-source distribution uses SOEM under
 the GPLv3 option.
 
