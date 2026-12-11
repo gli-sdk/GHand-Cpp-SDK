@@ -14,6 +14,7 @@ libraries bundled with the GHand C++ SDK.
 - CMake generator: Unix Makefiles
 - Build type: Release
 - Output: `deps/lib/linux/libsoem.a`
+- Source: unmodified upstream SOEM v2.0.1.
 
 From a clean checkout of the official tag, run:
 
@@ -38,8 +39,29 @@ Release mode. The basic connection example's `--help` ran successfully.
 - CMake generator: Visual Studio 17 2022
 - Build type: Release
 - Output: `deps/lib/windows/soem.lib`
-- Status: rebuilt from the clean official SOEM v2.0.1 source in this workspace
-  and copied to the path above.
+- Source: upstream SOEM v2.0.1 with
+  [the SDO reply matching patch](soem-sdo-reply-matching.patch).
+  The patch makes `ecx_SDOread` match the response subindex as well as the index.
+
+From a clean checkout of the upstream commit listed above, run in PowerShell:
+
+```powershell
+$patch = 'E:\GHand-Cpp-SDK\deps\soem-sdo-reply-matching.patch'
+git apply --check $patch
+git apply $patch
+cmake -S . -B build-patched -G "Visual Studio 17 2022" -A x64 `
+  -DSOEM_BUILD_SAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
+cmake --build build-patched --config Release --target soem
+```
+
+Copy `build-patched/Release/soem.lib` to the SDK output path above.
+The bundled library has SHA-256
+`eff8f677b94d0cf9ae53ead88e73d6eb979e96edcec9277569071db12f814b7f`.
+
+Hardware validation on December 11, 2026: the Windows SDK linked with this
+library completed 58 EtherCAT firmware update loops on a GHand Lite 1 with no
+FoE transfer failures before the test was stopped. The main controller reported
+version `V3.0.2` before and after the test.
 
 ## Release Rule
 
