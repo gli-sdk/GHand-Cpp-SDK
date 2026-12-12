@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-08
+
+### Changed
+- Rebuilt the bundled Linux x86_64 SOEM static library from official v2.0.1 to match the shared SOEM headers and Windows library.
+- Unified internal `IComm` command methods on `SdkError` so classified failures (timeout, protocol error, config error, device rejection) propagate to callers instead of being flattened to a generic transport/rejection error. Public API signatures and ABI are unchanged.
+- Changed the default product in `Master::Create()` from `ProductType::AUTO` to `ProductType::GHand5`.
+- Updated GHandLite1 thumb joint limits. The `THUMB_TMC_FE` upper limit increased from 50° to 55°, and the `THUMB_TMC_AA` range changed from 30–60° to 10–100°.
+
+### Fixed
+- Join EtherCAT worker threads on stop and close the SOEM context on every disconnect/failure path, eliminating per-cycle handle and thread accumulation.
+- Gate feedback callbacks on runtime state consistently across EtherCAT/CANFD/RS485; unknown state now fails open so healthy feedback is not suppressed.
+- Treat missing or invalid ZQWL adapter configuration ACKs as explicit timeout/protocol errors instead of reporting silent success.
+- Reject concurrent EtherCAT firmware upgrades with a distinct `UPDATE_IN_PROGRESS` error and scope FoE progress callbacks/packet state to each instance.
+- Return `FirmwareUpdateError::NO_UPGRADE_RESULT` when an EtherCAT firmware result query succeeds and the device reports result code 4.
+
 ## [3.1.0] - 2026-10-30
 
 ### Added

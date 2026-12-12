@@ -1,6 +1,6 @@
 # GHand SDK C++
 
-[![Version](https://img.shields.io/badge/version-V3.1.0-blue.svg)](include/ghand/version.h)
+[![Version](https://img.shields.io/badge/version-V3.1.1-blue.svg)](include/ghand/version.h)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
 [![C++](https://img.shields.io/badge/C%2B%2B-11-blue.svg)](https://en.cppreference.com/w/cpp/11)
@@ -19,22 +19,22 @@ GHand C++ SDK 用于控制 GHand 灵巧手，支持 EtherCAT、CANFD 和 RS485 �
 - GHand5 可选 Qt 6 触觉显示界面，包含整手视图、触点图和 60 秒三轴力曲线
 - 关节状态实时回调，以及 GHand5 触觉数据回调
 - 支持左手和右手设备
-- 通过设备名称匹配自动识别产品
+- 显式选择 GHand5 / GHandLite1，并校验设备名称
 - 支持同款左右手共用一条总线，控制与反馈按手隔离
 - 提供 Windows DLL 与 Linux 共享库构建
 
-V3.1.0 使用 `Master` / `GHand` 所有权模型与新协议命令类型。
+V3.1.1 使用 `Master` / `GHand` 所有权模型与新协议命令类型。
 从 2.x 升级的应用需要使用匹配的头文件和库重新编译；API 与协议迁移说明见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 产品支持矩阵
 
-当前 V3.1.0 同时支持 GHand5 和 GHandLite1。
+当前 V3.1.1 同时支持 GHand5 和 GHandLite1。
 GHandLite1 不支持 MIT 和闭环控制，默认使用半闭环控制。
 
 | 产品 | SDK 版本 | 通信方式 | 控制模式 | 触觉能力 |
 | --- | --- | --- | --- | --- |
-| GHand5 | 当前 V3.1.0 | EtherCAT、CANFD、RS485 | 位置、速度、电流、MIT、自定义（CUSTOM）；支持闭环和半闭环 | 五指三轴力反馈、触觉回调、开启/关闭采集及归零；可选 Qt 显示 |
-| GHandLite1 | 当前 V3.1.0 | EtherCAT、CANFD、RS485 | 位置、速度、电流、自定义（CUSTOM）；默认半闭环，不支持 MIT 和闭环 | 暂不支持 |
+| GHand5 | 当前 V3.1.1 | EtherCAT、CANFD、RS485 | 位置、速度、电流、MIT、自定义（CUSTOM）；支持闭环和半闭环 | 五指三轴力反馈、触觉回调、开启/关闭采集及归零；可选 Qt 显示 |
+| GHandLite1 | 当前 V3.1.1 | EtherCAT、CANFD、RS485 | 位置、速度、电流、自定义（CUSTOM）；默认半闭环，不支持 MIT 和闭环 | 暂不支持 |
 
 ## 📖 官方文档
 
@@ -92,7 +92,7 @@ Linux 构建通过 pkg-config 使用系统 `libmodbus` 开发包。Windows
 
 | 依赖库 | 版本 | 用途 | 许可证 | GHand 中的使用方式 |
 |---------|---------|---------|---------|----------------|
-| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) | 2.0.0 | EtherCAT 主站协议栈 | GPL-3.0 / 商业双许可 | 本开源发行版使用 GPL-3.0 选项 |
+| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) | 2.0.1 | EtherCAT 主站协议栈 | GPL-3.0 / 商业双许可 | 本开源发行版使用 GPL-3.0 选项 |
 | [libmodbus](https://github.com/stephane/libmodbus) | 3.1.12 | Modbus RTU/RS485 支持 | LGPL-2.1-or-later | 动态链接 |
 | [nlohmann/json](https://github.com/nlohmann/json) | 随附头文件 | JSON 解析 | MIT | Header-only |
 | WinPcap | Developer Pack 组件 | 数据包捕获（Windows EtherCAT） | WinPcap BSD 风格许可证及附带声明 | 头文件与导入库 |
@@ -135,6 +135,11 @@ target_link_libraries(your_target PRIVATE GHand::ghand)
 ```
 
 ## 🚀 快速开始
+
+`SetJointsCallback()`、`SetHandDataCallback()` 和 `SetTactileDataCallback()`
+注册的回调在通信线程上同步执行。请尽快返回，避免在回调中执行同步日志、文件读写、
+网络请求或耗时滤波。需要复杂处理时，请在应用线程调用 `GetJointsData()`、
+`GetHandData()` 或 `GetTactileData()`，读取最新缓存数据。
 
 ```cpp
 #include <iostream>
@@ -232,9 +237,9 @@ CUSTOM 同一手指仲裁组内的控制模式和反馈环必须一致，禁用�
 ./01_basic_connection --help
 ```
 
-`--product` 支持 `ghand5`、`ghandlite1`、`auto`；`--comm` 支持 `ethercat`（或 `ethcat`）、`canfd`、`rs485`。实际功能仍受产品及通信协议支持范围限制。`--device` 指定适配器；`06_multi_hand` 默认扫描所有适配器，指定设备后仅使用该适配器。
+`--product` 支持 `ghand5`、`ghandlite1`；`--comm` 支持 `ethercat`、`canfd`、`rs485`。实际功能仍受产品及通信协议支持范围限制。`--device` 指定适配器；`06_multi_hand` 默认扫描所有适配器，指定设备后仅使用该适配器。
 
-`10_switch_baud_rate` 默认且仅支持 CAN-FD；`11_connect_hands` 兼容原来的 `[ethcat|canfd|rs485] [device]` 用法。`--help` 不连接硬件。修改源码后需重新编译，已有预编译包不会自动更新。
+`10_switch_baud_rate` 默认且仅支持 CAN-FD；`11_connect_hands` 兼容原来的 `[ethercat|canfd|rs485] [device]` 用法。`--help` 不连接硬件。修改源码后需重新编译，已有预编译包不会自动更新。
 
 ### Qt 触觉显示
 
@@ -274,7 +279,7 @@ Qt 仅为 `15_tactile_display` 编译所需，其余目标无需 Qt。
 构建后，可向 `11_connect_hands` 传入通信类型和可选设备名：
 
 ```bash
-./build/examples/11_connect_hands ethcat auto
+./build/examples/11_connect_hands ethercat auto
 ./build/examples/11_connect_hands canfd /dev/ttyACM0:0
 ./build/examples/11_connect_hands rs485 /dev/ttyUSB0
 ```
@@ -424,7 +429,6 @@ GHand-Cpp-SDK/
 │   ├── tutorial/       # 编号教程
 │   └── demo/           # 动作演示
 ├── deps/               # 随附头文件与预构建依赖
-├── dist/               # 发布程序与运行依赖
 ├── docs/               # 通信协议文档
 └── LICENSES/           # 第三方许可证与声明
 ```
@@ -448,7 +452,7 @@ GHand-Cpp-SDK/
 
 GHand C++ SDK 基于 GNU General Public License Version 3（GPL-3.0-only）发布。
 
-EtherCAT 后端使用 SOEM 2.0.0。SOEM 2.0.0 采用 GPLv3 或商业许可证双许可。本开源发行版以 GPLv3 选项使用 SOEM。
+EtherCAT 后端使用 SOEM 2.0.1。SOEM 2.0.1 采用 GPLv3 或商业许可证双许可。本开源发行版以 GPLv3 选项使用 SOEM。
 
 第三方组件保留各自许可证。详见
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `LICENSES/` 目录。

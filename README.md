@@ -1,5 +1,5 @@
 # GHand SDK C++
-[![Version](https://img.shields.io/badge/version-V3.1.0-blue.svg)](include/ghand/version.h)
+[![Version](https://img.shields.io/badge/version-V3.1.1-blue.svg)](include/ghand/version.h)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
 [![C++](https://img.shields.io/badge/C%2B%2B-11-blue.svg)](https://en.cppreference.com/w/cpp/11)
@@ -18,23 +18,23 @@ C++ SDK for GHand dexterous hands, supporting EtherCAT, CANFD, and RS485 communi
 - Optional Qt 6 tactile display for GHand5 with whole-hand view, finger maps and 60-second XYZ force plots
 - Real-time joint-state callbacks and GHand5 tactile-data callbacks
 - Left and right hand device support
-- Automatic product detection via device name matching
+- Explicit GHand5 / GHandLite1 selection with device name verification
 - Same-product left and right hands sharing a bus with independent control and feedback
 - Windows DLL and Linux shared-library builds
 
-V3.1.0 uses the `Master` / `GHand` ownership model and new-protocol command types.
+V3.1.1 uses the `Master` / `GHand` ownership model and new-protocol command types.
 Applications upgrading from 2.x must rebuild against matching headers and libraries;
 see [CHANGELOG.md](CHANGELOG.md) for API and protocol migration details.
 
 ## Product Support Matrix
 
-Both GHand5 and GHandLite1 are supported in V3.1.0.
+Both GHand5 and GHandLite1 are supported in V3.1.1.
 GHandLite1 does not support MIT or closed-loop control; its default is semi-closed-loop control.
 
 | Product | SDK version | Transports | Control modes | Tactile capabilities |
 | --- | --- | --- | --- | --- |
-| GHand5 | Current V3.1.0 | EtherCAT, CANFD, RS485 | Position, velocity, current, MIT, CUSTOM; closed-loop and semi-closed-loop | Five-finger three-axis force feedback, tactile callbacks, acquisition on/off and zeroing; optional Qt display |
-| GHandLite1 | Current V3.1.0 | EtherCAT, CANFD, RS485 | Position, velocity, current, CUSTOM; semi-closed-loop by default; no MIT or closed-loop | Not supported yet |
+| GHand5 | Current V3.1.1 | EtherCAT, CANFD, RS485 | Position, velocity, current, MIT, CUSTOM; closed-loop and semi-closed-loop | Five-finger three-axis force feedback, tactile callbacks, acquisition on/off and zeroing; optional Qt display |
+| GHandLite1 | Current V3.1.1 | EtherCAT, CANFD, RS485 | Position, velocity, current, CUSTOM; semi-closed-loop by default; no MIT or closed-loop | Not supported yet |
 
 ## Official Documentation
 
@@ -94,7 +94,7 @@ dependency set.
 
 | Library | Version | Purpose | License | Usage in GHand |
 |---------|---------|---------|---------|----------------|
-| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) | 2.0.0 | EtherCAT master stack | GPL-3.0 / Commercial dual license | GPL-3.0 option is used by this open-source distribution |
+| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) | 2.0.1 | EtherCAT master stack | GPL-3.0 / Commercial dual license | GPL-3.0 option is used by this open-source distribution |
 | [libmodbus](https://github.com/stephane/libmodbus) | 3.1.12 | Modbus RTU/RS485 support | LGPL-2.1-or-later | Dynamically linked |
 | [nlohmann/json](https://github.com/nlohmann/json) | bundled header | JSON parsing | MIT | Header-only |
 | WinPcap | Developer Pack components | Packet capture (Windows EtherCAT) | WinPcap BSD-style license and incorporated notices | Headers and import libraries |
@@ -139,6 +139,13 @@ target_link_libraries(your_target PRIVATE GHand::ghand)
 ```
 
 ## Quick Start
+
+Callbacks registered with `SetJointsCallback()`, `SetHandDataCallback()`, and
+`SetTactileDataCallback()` run synchronously on the communication thread.
+Return promptly and avoid blocking or time-consuming operations such as logging,
+file I/O, network requests, or heavy filtering. For heavier processing, use
+`GetJointsData()`, `GetHandData()`, or `GetTactileData()` on an application
+thread to read the latest cached data.
 
 ```cpp
 #include <iostream>
@@ -239,9 +246,9 @@ All examples accept these options. With no arguments, they use `GHand5 + ETHERCA
 ./01_basic_connection --help
 ```
 
-`--product` accepts `ghand5`, `ghandlite1`, or `auto`; `--comm` accepts `ethercat` (or `ethcat`), `canfd`, or `rs485`. Available features still depend on the product and transport. `--device` selects an adapter; `06_multi_hand` scans all adapters by default and uses only the selected adapter when specified.
+`--product` accepts `ghand5` or `ghandlite1`; `--comm` accepts `ethercat`, `canfd`, or `rs485`. Available features still depend on the product and transport. `--device` selects an adapter; `06_multi_hand` scans all adapters by default and uses only the selected adapter when specified.
 
-`10_switch_baud_rate` defaults to and only supports CAN-FD. `11_connect_hands` also retains its original `[ethcat|canfd|rs485] [device]` syntax. `--help` does not connect to hardware. Rebuild after changing the source; existing prebuilt bundles are not updated automatically.
+`10_switch_baud_rate` defaults to and only supports CAN-FD. `11_connect_hands` also retains its original `[ethercat|canfd|rs485] [device]` syntax. `--help` does not connect to hardware. Rebuild after changing the source; existing prebuilt bundles are not updated automatically.
 
 ### Qt tactile display
 
@@ -289,7 +296,7 @@ Action demos, including `preset_gesture`, `gesture_dance` and `clap_pose`, are i
 After building, run `11_connect_hands` with a transport and optional device:
 
 ```bash
-./build/examples/11_connect_hands ethcat auto
+./build/examples/11_connect_hands ethercat auto
 ./build/examples/11_connect_hands canfd /dev/ttyACM0:0
 ./build/examples/11_connect_hands rs485 /dev/ttyUSB0
 ```
@@ -443,7 +450,6 @@ GHand-Cpp-SDK/
 |   |-- tutorial/       # Numbered tutorials
 |   `-- demo/           # Motion demos
 |-- deps/               # Bundled headers and prebuilt dependencies
-|-- dist/               # Release executables and runtime dependencies
 |-- docs/               # Communication protocol documentation
 `-- LICENSES/           # Third-party licenses and notices
 ```
@@ -468,7 +474,7 @@ See [CHANGELOG.md](CHANGELOG.md) for a detailed history of changes.
 GHand C++ SDK is distributed under the GNU General Public License Version 3
 (GPL-3.0-only).
 
-The EtherCAT backend uses SOEM 2.0.0. SOEM 2.0.0 is dual-licensed under
+The EtherCAT backend uses SOEM 2.0.1. SOEM 2.0.1 is dual-licensed under
 GPLv3 or a commercial license. This open-source distribution uses SOEM under
 the GPLv3 option.
 

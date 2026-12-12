@@ -18,9 +18,32 @@
 #include "file_lock.h"
 #include "icomm.h"
 #include "product_config.h"
+#include "register_codec.h"
 
 namespace ghand {
 namespace internal {
+
+// EtherCAT RPDO uses its own little-endian layout and omitted-joint policy.
+inline std::vector<uint8_t> EncodeEthercatCommand(
+    const ProductConfig& config, HandControlMode mode, bool enabled,
+    const std::map<JointId, JointCommand>& commands) {
+  if (config.joint_command_format == JointCommandFormat::UNSPECIFIED) return {};
+  std::vector<uint8_t> bytes = {static_cast<uint8_t>(mode),
+                                static_cast<uint8_t>(enabled)};
+  for (JointId id : config.valid_joints) {
+    if (!config.joint_limits.count(id)) continue;
+    JointCommand joint;
+    joint.control_state = JointControlState::DISABLED;
+    auto it = commands.find(id);
+    if (it != commands.end()) joint = it->second;
+    auto encoded = EncodeJointCommand(joint, config);
+    for (uint16_t word : encoded) {
+      bytes.push_back(static_cast<uint8_t>(word));
+      bytes.push_back(static_cast<uint8_t>(word >> 8));
+    }
+  }
+  return bytes;
+}
 
 constexpr size_t kFirmwareBufferSize = 8 * 1024 * 1024;
 
@@ -41,34 +64,36 @@ class EtherCATComm : public IComm {
   bool IsConnected() const override { return is_connected_; }
   std::map<std::string, std::string> SearchAdapters() override;
   void UpdateConfig(const ProductConfig& config) override;
-  bool SetSlaveId(uint16_t slave, uint8_t slave_id) override;
-  bool SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) override;
+  SdkError SetSlaveId(uint16_t slave, uint8_t slave_id) override;
+  SdkError SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) override;
   std::vector<ConnectedHand> GetConnectedHands() override;
 
   DeviceInfo GetDeviceInfo(uint16_t slave) override;
   HandType GetHandType(uint16_t slave) override;
 
-  bool MoveJoints(uint16_t slave, const std::vector<JointCommand>& joints,
-                  HandControlMode mode) override;
-  bool Stop(uint16_t slave) override;
-  bool DisableHand(uint16_t slave) override;
-  bool GetHandStateMachine(uint16_t slave, HandRuntimeState* state) override;
-  bool GetStallTolerances(uint16_t slave,
-                          std::map<JointId, uint8_t>* values) override;
-  bool SetStallTolerances(uint16_t slave,
-                          const std::map<JointId, uint8_t>& values) override;
-  bool GetPidParameters(uint16_t slave, std::vector<uint16_t>* values) override;
-  bool SetPidParameters(uint16_t slave,
-                        const std::vector<uint16_t>& values) override;
+  SdkError MoveJoints(uint16_t slave, const std::vector<JointCommand>& joints,
+                      HandControlMode mode) override;
+  SdkError Stop(uint16_t slave) override;
+  SdkError DisableHand(uint16_t slave) override;
+  SdkError GetHandStateMachine(uint16_t slave,
+                               HandRuntimeState* state) override;
+  SdkError GetStallTolerances(uint16_t slave,
+                              std::map<JointId, uint8_t>* values) override;
+  SdkError SetStallTolerances(
+      uint16_t slave, const std::map<JointId, uint8_t>& values) override;
+  SdkError GetPidParameters(uint16_t slave,
+                            std::vector<uint16_t>* values) override;
+  SdkError SetPidParameters(uint16_t slave,
+                            const std::vector<uint16_t>& values) override;
 
-  bool ClearFault(uint16_t slave) override;
+  SdkError ClearFault(uint16_t slave) override;
 
-  bool OpenTactile(uint16_t slave) override;
-  bool CloseTactile(uint16_t slave) override;
-  bool ZeroTactile(uint16_t slave) override;
+  SdkError OpenTactile(uint16_t slave) override;
+  SdkError CloseTactile(uint16_t slave) override;
+  SdkError ZeroTactile(uint16_t slave) override;
 
   void SetJointsCallback(JointsCallback cb) override;
-  void SetHandStateCallback(HandStateCallback cb) override;
+  void SetHandDataCallback(HandStateCallback cb) override;
   void SetTactileDataCallback(TactileDataCallback cb) override;
 
   FirmwareUpdateError BootUpdate(const std::string& filename,
@@ -82,8 +107,8 @@ class EtherCATComm : public IComm {
   int SDOWrite(std::uint16_t slave, std::uint16_t index, std::uint8_t subindex,
                int size, void* data, int timeout);
 
-  int SendRxPDO(uint16_t slave_id, uint16_t pdo_index, uint32_t data_size,
-                uint8_t* data);
+  SdkError SendRxPDO(uint16_t slave_id, uint16_t pdo_index,
+                     uint32_t data_size, uint8_t* data);
 
   uint8_t* ReadTxPDO(uint16_t slave);
 
@@ -93,16 +118,17 @@ class EtherCATComm : public IComm {
 
   // Instance state
   std::unique_ptr<SoemState> soem_;
-  bool threads_started_ = false;
+  std::atomic<bool> stop_threads_{true};
   std::atomic<bool> firmware_reset_pending_{false};
 
   int expectedWKC_ = 0;
+  // Guarded by rt_context_mutex_ while the threads are running.
   int wkc_ = 0;
   int mappingdone_ = 0;
   std::atomic<int> dorun_{0};
-  int inOP_ = 0;
-  bool is_connected_ = false;
-  int dowkccheck_ = 0;
+  std::atomic<int> inOP_{0};
+  std::atomic<bool> is_connected_{false};
+  std::atomic<int> dowkccheck_{0};
   int currentgroup_ = 0;
   int cycle_ = 0;
   int64_t cycletime_ = 10000000;
@@ -112,12 +138,15 @@ class EtherCATComm : public IComm {
   size_t rxpdo_size_ = 0;
 
   std::mutex context_mutex_;
+  // Serializes SDO transactions and mailbox mode changes. The PDO thread
+  // must be able to service the mailbox while an SDO caller holds this lock.
+  std::mutex mailbox_mutex_;
   std::mutex rt_context_mutex_;
   FileLock device_lock_;
 
   std::function<void(int)> state_update_callback_;
 
-  char file_buffer_[kFirmwareBufferSize] = {0};
+  uint8_t file_buffer_[kFirmwareBufferSize] = {0};
 
   // Callbacks
   JointsCallback joints_callback_;
@@ -135,50 +164,45 @@ class EtherCATComm : public IComm {
   std::vector<std::vector<uint8_t>> rxpdo_buffers_;
   std::vector<size_t> rxpdo_sizes_;
   std::mutex command_mutex_;
-  bool ExecuteSdoCommand(uint16_t slave, uint16_t index, uint8_t command,
-                         uint8_t command_subindex = 1,
-                         uint8_t state_subindex = 2,
-                         uint8_t result_subindex = 3);
-  bool WriteSdoParameters(uint16_t slave, uint16_t index,
-                          const std::vector<uint8_t>& bytes);
+  SdkError ExecuteSdoCommand(uint16_t slave, uint16_t index, uint8_t command,
+                             uint8_t command_subindex = 1,
+                             uint8_t state_subindex = 2,
+                             uint8_t result_subindex = 3);
+  SdkError WriteSdoParameters(uint16_t slave, uint16_t index,
+                              const std::vector<uint8_t>& bytes);
 
-  // FOE firmware update shared state
-  static std::function<void(int)> progress_callback_;
+  // SOEM's FoE hook does not receive an instance or context.
   static EtherCATComm* foe_instance_;
+  std::function<void(int)> progress_callback_;
   int32_t foe_last_packet_ = -1;
   void LogSoemErrors(const char* phase);
 
   // Methods
+  void CloseContext();
   void ResetContext();
   bool InputBin(const char* fname, int* length);
 
-  void StartThreads();
+  bool StartThreads();
   void StopThreads();
 
-  // Instance thread methods (called by static wrapper functions)
   void Ecatthread();
   void Ecatcheck();
-
-  // Static thread entry points (required by OSAL to be C function pointers)
-  static void EcatthreadWrapper(void* arg);
-  static void EcatcheckWrapper(void* arg);
 
   // Firmware version helper
   std::string ReadFirmwareVersion(uint16_t slave, uint8_t mcu_id);
   FirmwareUpdateError CompleteFirmwareResetHandshake(uint16_t slave);
 
   // Static helper methods
-  static void FoeProgressHook(uint16_t slave, int32_t packetnumber,
-                              int32_t totalsize);
+  static int FoeProgressHook(uint16_t slave, int packetnumber, int totalsize);
 
   // Parse PDO raw data and trigger structured callbacks
   void ParseHandAndJoints(const uint8_t* data, size_t size, size_t* offset,
                           std::vector<JointData>* parsed_joints,
                           HandData* parsed_temperature) const;
   std::map<TactileSensorId, TactileData> ParseTactileData(
-      const uint8_t* data, size_t size, size_t* offset,
-      bool compat_thumb = false) const;
-  void ParseAndNotify(const uint8_t* data, size_t size, uint16_t slave);
+      const uint8_t* data, size_t size, size_t* offset) const;
+  void ParseAndNotify(const uint8_t* data, size_t size, uint16_t slave,
+                      const HandRuntimeState* machine);
 };
 
 }  // namespace internal

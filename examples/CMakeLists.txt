@@ -1,28 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 
-# Copy the shared library and its runtime dependencies next to an example.
-function(copy_runtime_for_target target_name)
-    add_custom_command(TARGET ${target_name} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_FILE:ghand>"
-            "$<TARGET_FILE_DIR:${target_name}>"
-        COMMENT "Copying ghand.dll to ${target_name} directory"
-    )
-
-    get_target_property(DLL_LIST ghand RUNTIME_DLL_LIST)
-    if(DLL_LIST)
-        foreach(dll_path ${DLL_LIST})
-            if(EXISTS "${dll_path}")
-                add_custom_command(TARGET ${target_name} POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${dll_path}"
-                        "$<TARGET_FILE_DIR:${target_name}>"
-                )
-            endif()
-        endforeach()
-    endif()
-endfunction()
-
+# copy_runtime_for_target is defined in the root CMakeLists.txt.
 function(add_ghand_example target_name source_file)
     add_executable(${target_name} ${source_file})
     target_link_libraries(${target_name} ghand)

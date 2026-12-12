@@ -5,6 +5,8 @@
 #include "ghand_impl.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -60,31 +62,41 @@ bool IsVersionNewer(const std::string& old_ver, const std::string& new_ver) {
   return false;
 }
 
-// Every supported MCU must report success or no upgrade needed.
-// Missing results are
-// query failures; explicit upgrade failures map to the corresponding MCU.
 ghand::FirmwareUpdateError CheckFirmwareUpdateResults(
-    const ghand::internal::FirmwareUpdateResults& results, bool lite1 = false) {
-  const uint8_t values[] = {results.main, results.position_sensor,
-                           results.tactile_board, results.motor_driver,
-                           results.thumb_tactile, results.finger_tactile};
-  for (size_t i = 0; i < 6; ++i) {
-    if (lite1 && (i == 1 || i == 4 || i == 5)) continue;
-    const uint8_t value = values[i];
-    if (value != 1 && value != 2 && value != 5)
-      return ghand::FirmwareUpdateError::QUERY_FAILED;
+    const ghand::internal::FirmwareUpdateResults& results, bool lite1) {
+  using ghand::FirmwareResult;
+  using ghand::FirmwareUpdateError;
+  struct McuResult {
+    FirmwareResult value;
+    FirmwareUpdateError failure;
+    bool supported_on_lite1;
+  };
+  const McuResult mcus[] = {
+      {results.main, FirmwareUpdateError::MAIN_CONTROLLER_FAILED, true},
+      {results.position_sensor, FirmwareUpdateError::POSITION_SENSOR_FAILED,
+       false},
+      {results.tactile_board, FirmwareUpdateError::TACTILE_SENSOR_FAILED, true},
+      {results.motor_driver, FirmwareUpdateError::MOTOR_DRIVER_FAILED, true},
+      {results.thumb_tactile, FirmwareUpdateError::TACTILE_SENSOR_FAILED, false},
+      {results.finger_tactile, FirmwareUpdateError::TACTILE_SENSOR_FAILED, false},
+  };
+
+  // Query errors take precedence over no-result reports and MCU failures.
+  bool no_upgrade_result = false;
+  auto first_failure = FirmwareUpdateError::SUCCESS;
+  for (const auto& mcu : mcus) {
+    if (lite1 && !mcu.supported_on_lite1) continue;
+    if (!ghand::internal::IsFinalFirmwareResult(mcu.value))
+      return FirmwareUpdateError::QUERY_FAILED;
+    if (mcu.value == FirmwareResult::kNoResult) {
+      no_upgrade_result = true;
+    } else if (mcu.value == FirmwareResult::kFailed &&
+               first_failure == FirmwareUpdateError::SUCCESS) {
+      first_failure = mcu.failure;
+    }
   }
-  if (results.main == 2)
-    return ghand::FirmwareUpdateError::MAIN_CONTROLLER_FAILED;
-  if (!lite1 && results.position_sensor == 2)
-    return ghand::FirmwareUpdateError::POSITION_SENSOR_FAILED;
-  if (results.tactile_board == 2)
-    return ghand::FirmwareUpdateError::TACTILE_SENSOR_FAILED;
-  if (results.motor_driver == 2)
-    return ghand::FirmwareUpdateError::MOTOR_DRIVER_FAILED;
-  if (!lite1 && (results.thumb_tactile == 2 || results.finger_tactile == 2))
-    return ghand::FirmwareUpdateError::TACTILE_SENSOR_FAILED;
-  return ghand::FirmwareUpdateError::SUCCESS;
+  return no_upgrade_result ? FirmwareUpdateError::NO_UPGRADE_RESULT
+                           : first_failure;
 }
 
 }  // anonymous namespace
@@ -93,16 +105,12 @@ namespace ghand {
 namespace internal {
 
 GHandImpl::GHandImpl(ProductType product_type, CommType comm_type)
-    : comm_type_(comm_type), product_type_(product_type), device_name_("") {
-  if (product_type == ProductType::AUTO) {
-    config_ = ProductConfig();
-  } else {
-    config_ = LoadProductConfig(product_type);
-    if (config_.name.empty()) {
-      GHAND_LOG_ERROR("Failed to load product config for product type: "
-                      << ToString(product_type));
-      return;
-    }
+    : comm_type_(comm_type), device_name_("") {
+  config_ = LoadProductConfig(product_type);
+  if (config_.name.empty()) {
+    GHAND_LOG_ERROR("Failed to load product config for product type: "
+                    << ToString(product_type));
+    return;
   }
 
   switch (comm_type) {
@@ -121,9 +129,7 @@ GHandImpl::GHandImpl(ProductType product_type, CommType comm_type)
   }
   callback_manager_ =
       std::unique_ptr<GHandCallbackManager>(new GHandCallbackManager());
-  if (product_type != ProductType::AUTO) {
-    SetupCallbacks();
-  }
+  SetupCallbacks();
 }
 
 GHandImpl::~GHandImpl() {
@@ -135,8 +141,9 @@ void GHandImpl::SetupCallbacks() {
       [this](uint16_t slave, const std::vector<JointData>& joints) {
         callback_manager_->UpdateJoints(slave, joints);
       });
-  comm_->SetHandStateCallback(
-      [this](uint16_t slave, const HandData& state, HandRuntimeState machine) {
+  comm_->SetHandDataCallback(
+      [this](uint16_t slave, const HandData* state,
+             const HandRuntimeState* machine) {
         callback_manager_->UpdateTemperature(slave, state, machine);
       });
   comm_->SetTactileDataCallback(
@@ -164,33 +171,24 @@ ResultOf<std::vector<ConnectedHand>> GHandImpl::ConnectToDevice(
               "no controllable hand found on the bus"};
     }
 
-    // Post-connection verification / auto-detection. The first hand on the
-    // bus identifies the product.
+    // Verify the reported device name against the selected product.
     device_info_ = hands.front().device_info;
     std::string dev_name = device_info_.device_name;
     if (!dev_name.empty()) {
-      if (product_type_ == ProductType::AUTO) {
-        config_ = FindConfigByName(dev_name);
-        if (config_.name.empty()) {
-          GHAND_LOG_ERROR("Auto-detection failed for device: " << dev_name);
-          comm_->Disconnect();
-          return {SdkError::CONFIG_ERROR,
-                  "auto-detection failed for device: " + dev_name};
-        }
-        comm_->UpdateConfig(config_);
-        SetupCallbacks();
-        GHAND_LOG_INFO("Auto-detected product: " << config_.name);
-      } else if (!config_.name.empty()) {
+      if (!config_.name.empty()) {
         std::vector<std::string> config_names = config_.aliases;
         config_names.push_back(config_.name);
         bool name_matched = false;
         for (const auto& name : config_names) {
           std::string dev_lower = dev_name;
           std::string cfg_lower = name;
+          const auto to_lower = [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+          };
           std::transform(dev_lower.begin(), dev_lower.end(), dev_lower.begin(),
-                         ::tolower);
+                         to_lower);
           std::transform(cfg_lower.begin(), cfg_lower.end(), cfg_lower.begin(),
-                         ::tolower);
+                         to_lower);
           if (dev_lower == cfg_lower) {
             name_matched = true;
             break;
@@ -220,6 +218,14 @@ ResultOf<std::vector<ConnectedHand>> GHandImpl::ConnectToDevice(
                                       << " result=ok device_name="
                                       << device_name_);
     return hands;
+  }
+  if (comm_type_ == CommType::CANFD) {
+    if (result == CANFDDriver::kConfigAckTimeout) {
+      return {SdkError::TIMEOUT, "CANFD adapter configuration ACK timed out"};
+    }
+    if (result == CANFDDriver::kInvalidConfigAck) {
+      return {SdkError::PROTOCOL_ERROR, "invalid CANFD adapter configuration ACK"};
+    }
   }
   GHAND_LOG_ERROR("op=connect comm=" << ToString(comm_type_)
                                      << " result=transport_error code="
@@ -327,8 +333,9 @@ Result GHandImpl::SetSlaveId(uint16_t slave_index, uint8_t new_slave_id) {
     GHAND_LOG_ERROR("Cannot set slave ID: device not connected");
     return {SdkError::NOT_CONNECTED, "device is not connected"};
   }
-  if (!comm_->SetSlaveId(slave_index, new_slave_id)) {
-    return {SdkError::DEVICE_REJECTED, "device rejected slave ID change"};
+  const SdkError error = comm_->SetSlaveId(slave_index, new_slave_id);
+  if (error != SdkError::OK) {
+    return {error, "slave ID change failed"};
   }
   callback_manager_->RenameHand(slave_index, new_slave_id);
   return {};
@@ -345,9 +352,10 @@ Result GHandImpl::SetBaudrateConfig(uint16_t slave_index,
     GHAND_LOG_ERROR("Cannot set baudrate config: device not connected");
     return {SdkError::NOT_CONNECTED, "device is not connected"};
   }
-  if (!comm_->SetBaudrateConfig(slave_index, static_cast<uint8_t>(baud_rate))) {
-    return {SdkError::DEVICE_REJECTED,
-            "device rejected baudrate configuration"};
+  const SdkError error =
+      comm_->SetBaudrateConfig(slave_index, static_cast<uint8_t>(baud_rate));
+  if (error != SdkError::OK) {
+    return {error, "baudrate configuration failed"};
   }
   return {};
 }
@@ -363,9 +371,10 @@ Result GHandImpl::SetBaudrateConfig(uint16_t slave_index,
     GHAND_LOG_ERROR("Cannot set baudrate config: device not connected");
     return {SdkError::NOT_CONNECTED, "device is not connected"};
   }
-  if (!comm_->SetBaudrateConfig(slave_index, static_cast<uint8_t>(timing))) {
-    return {SdkError::DEVICE_REJECTED,
-            "device rejected baudrate configuration"};
+  const SdkError error =
+      comm_->SetBaudrateConfig(slave_index, static_cast<uint8_t>(timing));
+  if (error != SdkError::OK) {
+    return {error, "baudrate configuration failed"};
   }
   return {};
 }
@@ -409,16 +418,19 @@ Result GHandImpl::MoveJoints(uint16_t slave_index,
     return {SdkError::INVALID_ARGUMENT, "joint command list is empty"};
   }
 
-  if (config_.product_type == ProductType::GHandLite1) {
-    if (mode == HandControlMode::MIT)
-      return {SdkError::NOT_SUPPORTED, "Lite1 does not support MIT mode"};
-    for (const auto& joint : joints) {
-      if (joint.control_mode == JointControlMode::MIT ||
-          joint.loop_type != JointLoopType::CLOSED_LOOP ||
-          joint.kp != 0 || joint.kd != 0)
-        return {SdkError::NOT_SUPPORTED,
-                "Lite1 supports closed-loop position, velocity and current control without MIT gains"};
-    }
+  if (config_.joint_command_format == JointCommandFormat::UNSPECIFIED)
+    return {SdkError::NOT_SUPPORTED, "unknown product configuration"};
+  if (!config_.supports_mit && mode == HandControlMode::MIT)
+    return {SdkError::NOT_SUPPORTED, "Lite1 does not support MIT mode"};
+  for (const auto& joint : joints) {
+    if ((!config_.supports_mit &&
+         joint.control_mode == JointControlMode::MIT) ||
+        (!config_.supports_loop_type &&
+         joint.loop_type != JointLoopType::CLOSED_LOOP) ||
+        (config_.joint_command_format == JointCommandFormat::BASIC &&
+         (joint.kp != 0 || joint.kd != 0)))
+      return {SdkError::NOT_SUPPORTED,
+              "Lite1 supports closed-loop position, velocity and current control without MIT gains"};
   }
 
   GHAND_LOG_DEBUG("Moving " << joints.size() << " joints");
@@ -490,46 +502,44 @@ Result GHandImpl::MoveJoints(uint16_t slave_index,
             "joint command list contains no controllable joints"};
   }
 
-  if (!comm_->MoveJoints(slave_index, ordered_joints, mode))
-    return {SdkError::TRANSPORT_ERROR, "move joints command failed"};
+  const SdkError error = comm_->MoveJoints(slave_index, ordered_joints, mode);
+  if (error != SdkError::OK)
+    return {error, "move joints command failed"};
   return {};
 }
 
 Result GHandImpl::Stop(uint16_t slave_index) {
   if (!IsConnected())
     return {SdkError::NOT_CONNECTED, "device is not connected"};
-  if (!comm_->Stop(slave_index))
-    return {SdkError::TRANSPORT_ERROR, "stop command failed"};
+  const SdkError error = comm_->Stop(slave_index);
+  if (error != SdkError::OK) return {error, "stop command failed"};
   return {};
 }
 
 Result GHandImpl::ClearFault(uint16_t slave_index) {
   GHAND_LOG_INFO("op=clear_fault comm=" << ToString(comm_type_));
-  bool result = comm_->ClearFault(slave_index);
+  const SdkError error = comm_->ClearFault(slave_index);
   GHAND_LOG_INFO("op=clear_fault comm=" << ToString(comm_type_) << " result="
-                                        << (result ? "ok" : "failed"));
-  if (!result) return {SdkError::DEVICE_REJECTED, "clear fault failed"};
+                                        << ToString(error));
+  if (error != SdkError::OK) return {error, "clear fault failed"};
   return {};
 }
 
 Result GHandImpl::OpenTactile(uint16_t slave_index) {
-  if (!comm_->OpenTactile(slave_index)) {
-    return {SdkError::DEVICE_REJECTED, "open tactile failed"};
-  }
+  const SdkError error = comm_->OpenTactile(slave_index);
+  if (error != SdkError::OK) return {error, "open tactile failed"};
   return {};
 }
 
 Result GHandImpl::CloseTactile(uint16_t slave_index) {
-  if (!comm_->CloseTactile(slave_index)) {
-    return {SdkError::DEVICE_REJECTED, "close tactile failed"};
-  }
+  const SdkError error = comm_->CloseTactile(slave_index);
+  if (error != SdkError::OK) return {error, "close tactile failed"};
   return {};
 }
 
 Result GHandImpl::ZeroTactile(uint16_t slave_index) {
-  if (!comm_->ZeroTactile(slave_index)) {
-    return {SdkError::DEVICE_REJECTED, "zero tactile failed"};
-  }
+  const SdkError error = comm_->ZeroTactile(slave_index);
+  if (error != SdkError::OK) return {error, "zero tactile failed"};
   return {};
 }
 
@@ -539,9 +549,9 @@ void GHandImpl::SetJointsCallback(
   callback_manager_->SetJointsCallback(slave_index, cb);
 }
 
-void GHandImpl::SetHandStateCallback(
+void GHandImpl::SetHandDataCallback(
     uint16_t slave_index, std::function<void(const HandData& state)> cb) {
-  callback_manager_->SetHandStateCallback(slave_index, cb);
+  callback_manager_->SetHandDataCallback(slave_index, cb);
 }
 
 void GHandImpl::SetTactileDataCallback(
@@ -582,13 +592,27 @@ ResultOf<std::map<TactileSensorId, TactileData>> GHandImpl::GetTactileData(
 FirmwareUpdateError GHandImpl::BootUpdate(
     uint16_t slave_index, const std::string& filename,
     std::function<void(int)> progress_callback) {
+  if (comm_type_ != CommType::ETHERCAT) {
+    return FirmwareUpdateError::NOT_SUPPORTED;
+  }
+
+  static std::atomic_flag update_in_progress = ATOMIC_FLAG_INIT;
+  if (update_in_progress.test_and_set(std::memory_order_acquire)) {
+    return FirmwareUpdateError::UPDATE_IN_PROGRESS;
+  }
+  struct ReleaseUpdateSlot {
+    ~ReleaseUpdateSlot() {
+      update_in_progress.clear(std::memory_order_release);
+    }
+  } release_update_slot;
+
   GHAND_LOG_INFO("Starting firmware update: " << filename);
 
   const int retry_count = 10;
   const int retry_delay_ms = 2000;
   const std::vector<ConnectedHand> hands = comm_->GetConnectedHands();
-  if (comm_type_ != CommType::ETHERCAT || hands.size() != 1 ||
-      slave_index != 1 || hands.front().slave_index != slave_index) {
+  if (hands.size() != 1 || slave_index != 1 ||
+      hands.front().slave_index != slave_index) {
     return FirmwareUpdateError::NOT_SUPPORTED;
   }
   const uint16_t update_slave = slave_index;
@@ -670,8 +694,8 @@ void GHandImpl::ClampJointAngle(JointCommand& joint) {
 Result GHandImpl::DisableHand(uint16_t slave_index) {
   if (!IsConnected())
     return {SdkError::NOT_CONNECTED, "device is not connected"};
-  if (!comm_->DisableHand(slave_index))
-    return {SdkError::DEVICE_REJECTED, "DisableHand failed"};
+  const SdkError error = comm_->DisableHand(slave_index);
+  if (error != SdkError::OK) return {error, "disable hand failed"};
   return {};
 }
 
@@ -682,8 +706,9 @@ ResultOf<HandRuntimeState> GHandImpl::GetHandStateMachine(
   if (slave_index == 0)
     return {SdkError::INVALID_ARGUMENT, "one hand must be selected"};
   HandRuntimeState value{};
-  if (!comm_->GetHandStateMachine(slave_index, &value))
-    return {SdkError::DEVICE_REJECTED, "GetHandStateMachine failed"};
+  const SdkError error = comm_->GetHandStateMachine(slave_index, &value);
+  if (error != SdkError::OK)
+    return {error, "get hand state machine failed"};
   return value;
 }
 
@@ -698,8 +723,9 @@ ResultOf<std::map<JointId, uint8_t>> GHandImpl::GetStallTolerances(
   if (comm_type_ != CommType::ETHERCAT)
     return {SdkError::NOT_SUPPORTED, "parameter access requires EtherCAT"};
   std::map<JointId, uint8_t> value{};
-  if (!comm_->GetStallTolerances(slave_index, &value))
-    return {SdkError::DEVICE_REJECTED, "GetStallTolerances failed"};
+  const SdkError error = comm_->GetStallTolerances(slave_index, &value);
+  if (error != SdkError::OK)
+    return {error, "get stall tolerances failed"};
   return value;
 }
 
@@ -713,8 +739,9 @@ Result GHandImpl::SetStallTolerances(uint16_t slave_index,
     return {SdkError::INVALID_ARGUMENT, "one hand must be selected"};
   if (comm_type_ != CommType::ETHERCAT)
     return {SdkError::NOT_SUPPORTED, "parameter access requires EtherCAT"};
-  if (!comm_->SetStallTolerances(slave_index, values))
-    return {SdkError::DEVICE_REJECTED, "SetStallTolerances failed"};
+  const SdkError error = comm_->SetStallTolerances(slave_index, values);
+  if (error != SdkError::OK)
+    return {error, "set stall tolerances failed"};
   return {};
 }
 
@@ -731,8 +758,9 @@ ResultOf<std::vector<uint16_t>> GHandImpl::GetPidParameters(
     return {SdkError::NOT_SUPPORTED,
             "parameter access requires GHand5 or EtherCAT"};
   std::vector<uint16_t> value{};
-  if (!comm_->GetPidParameters(slave_index, &value))
-    return {SdkError::DEVICE_REJECTED, "GetPidParameters failed"};
+  const SdkError error = comm_->GetPidParameters(slave_index, &value);
+  if (error != SdkError::OK)
+    return {error, "get PID parameters failed"};
   return value;
 }
 
@@ -748,8 +776,9 @@ Result GHandImpl::SetPidParameters(uint16_t slave_index,
       config_.product_type != ProductType::GHand5)
     return {SdkError::NOT_SUPPORTED,
             "parameter access requires GHand5 or EtherCAT"};
-  if (!comm_->SetPidParameters(slave_index, values))
-    return {SdkError::DEVICE_REJECTED, "SetPidParameters failed"};
+  const SdkError error = comm_->SetPidParameters(slave_index, values);
+  if (error != SdkError::OK)
+    return {error, "set PID parameters failed"};
   return {};
 }
 

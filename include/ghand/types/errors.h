@@ -46,23 +46,34 @@ enum class SdkError : uint8_t {
 
 GHAND_API const char* ToString(SdkError error);  // NOLINT(runtime/string)
 
+// Device-reported firmware update results.
+enum class FirmwareResult : uint8_t {
+  kPending = 0,  // No result byte available yet
+  kSuccess = 1,
+  kFailed = 2,
+  kNoResult = 4,
+  kNotNeeded = 5,
+};
+
 // Firmware update error codes
 enum class FirmwareUpdateError : int {
   SUCCESS = 0,
-  PREPARE_COMMAND_FAILED,    // Write 0x5A pre-check failed
-  ENTER_BOOT_MODE_FAILED,    // Enter BOOT state failed
-  FOE_TRANSFER_FAILED,       // FOE transfer failed
-  SWITCH_COMM_STATE_FAILED,  // Communication state switch failed
-  NOT_RESETTABLE,            // Device reset is unavailable
-  FIRMWARE_RESET_FAILED,     // Firmware reset command failed
-  MAIN_CONTROLLER_FAILED,    // Main controller MCU upgrade failed
-  POSITION_SENSOR_FAILED,    // Position sensor MCU upgrade failed
-  TACTILE_SENSOR_FAILED,     // Tactile sensor MCU upgrade failed
-  MOTOR_DRIVER_FAILED,       // Motor driver MCU upgrade failed
-  RECONNECT_FAILED,          // Reconnect after update failed
+  PREPARE_COMMAND_FAILED = 1,    // Write 0x5A pre-check failed
+  ENTER_BOOT_MODE_FAILED = 2,    // Enter BOOT state failed
+  FOE_TRANSFER_FAILED = 3,       // FOE transfer failed
+  SWITCH_COMM_STATE_FAILED = 4,  // Communication state switch failed
+  NOT_RESETTABLE = 5,            // Device reset is unavailable
+  FIRMWARE_RESET_FAILED = 6,     // Firmware reset command failed
+  MAIN_CONTROLLER_FAILED = 7,    // Main controller MCU upgrade failed
+  POSITION_SENSOR_FAILED = 8,    // Position sensor MCU upgrade failed
+  TACTILE_SENSOR_FAILED = 9,     // Tactile sensor MCU upgrade failed
+  MOTOR_DRIVER_FAILED = 10,       // Motor driver MCU upgrade failed
+  RECONNECT_FAILED = 11,          // Reconnect after update failed
   // Communication protocol does not support firmware update
-  NOT_SUPPORTED,
-  QUERY_FAILED,  // Failed to query upgrade results
+  NOT_SUPPORTED = 12,
+  QUERY_FAILED = 13,  // Failed to query upgrade results
+  UPDATE_IN_PROGRESS = 14,  // An EtherCAT firmware update is already running
+  NO_UPGRADE_RESULT = 15,  // Device reported FirmwareResult::kNoResult
 };
 
 // Protocol bytes in little-endian bit order; all reserved bits are preserved.

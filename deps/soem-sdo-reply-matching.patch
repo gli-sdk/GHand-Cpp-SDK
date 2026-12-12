@@ -1,0 +1,52 @@
+diff --git a/src/ec_coe.c b/src/ec_coe.c
+index e1e4df4..42be5e7 100644
+--- a/src/ec_coe.c
++++ b/src/ec_coe.c
+@@ -166,20 +166,39 @@ int ecx_SDOread(ecx_contextt *context, uint16 slave, uint16 index, uint8 subinde
+    MbxOut = NULL;
+    if (wkc > 0) /* succeeded to place mailbox in slave ? */
+    {
+-      /* read slave response */
++      ec_timet started, now, elapsed;
++      int remaining = timeout;
+       if (MbxIn) ecx_dropmbx(context, MbxIn);
+       MbxIn = NULL;
++      osal_get_monotonic_time(&started);
+       do
+       {
+-         wkc = ecx_mbxreceive(context, slave, &MbxIn, timeout);
+-      } while ((wkc > 0) && !MbxIn);
++         wkc = ecx_mbxreceive(context, slave, &MbxIn, remaining);
++         if (wkc <= 0) break;
++         if (MbxIn)
++         {
++            aSDOp = (ec_SDOt *)MbxIn;
++            if (((aSDOp->MbxHeader.mbxtype & 0x0f) == ECT_MBXT_COE) &&
++                ((etohs(aSDOp->CANOpen) >> 12) == ECT_COES_SDORES) &&
++                (etohs(aSDOp->Index) == index) &&
++                (aSDOp->SubIndex == subindex) &&
++                (((aSDOp->Command & 0xe0) == 0x40) ||
++                 (aSDOp->Command == ECT_SDO_ABORT)))
++            {
++               break;
++            }
++            ecx_dropmbx(context, MbxIn);
++            MbxIn = NULL;
++         }
++         osal_get_monotonic_time(&now);
++         osal_timespecsub(&now, &started, &elapsed);
++         remaining = (int)((int64)timeout - ((int64)elapsed.tv_sec * 1000000 + elapsed.tv_nsec / 1000));
++      } while (remaining > 0);
++      if (!MbxIn) wkc = 0;
+       aSDOp = (ec_SDOt *)MbxIn;
+-      if ((wkc > 0) && MbxIn) /* succeeded to read slave response ? */
++      if ((wkc > 0) && MbxIn)
+       {
+-         /* slave response should be CoE, SDO response and the correct index */
+-         if (((aSDOp->MbxHeader.mbxtype & 0x0f) == ECT_MBXT_COE) &&
+-             ((etohs(aSDOp->CANOpen) >> 12) == ECT_COES_SDORES) &&
+-             (aSDOp->Index == SDOp->Index))
++         if (aSDOp->Command != ECT_SDO_ABORT)
+          {
+             if ((aSDOp->Command & 0x02) > 0)
+             {

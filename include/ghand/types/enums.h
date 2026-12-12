@@ -95,7 +95,7 @@ enum class CANFDBitTiming : uint8_t {
 };
 
 // Product type definitions
-enum class ProductType : uint8_t { AUTO, GHand5, GHandLite1 };
+enum class ProductType : uint8_t { GHand5 = 1, GHandLite1 = 2 };
 
 /**
  * @brief Get string representation of product type (for debug/logging)

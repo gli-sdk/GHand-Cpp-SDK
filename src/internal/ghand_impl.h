@@ -88,8 +88,8 @@ class GHandImpl {
   void SetJointsCallback(
       uint16_t slave_index,
       std::function<void(const std::vector<JointData>& joints)> cb);
-  void SetHandStateCallback(uint16_t slave_index,
-                            std::function<void(const HandData& state)> cb);
+  void SetHandDataCallback(uint16_t slave_index,
+                           std::function<void(const HandData& state)> cb);
   void SetTactileDataCallback(
       uint16_t slave_index,
       std::function<void(const std::map<TactileSensorId, TactileData>& data)>
@@ -118,7 +118,6 @@ class GHandImpl {
   std::unique_ptr<GHandCallbackManager> callback_manager_;
 
   CommType comm_type_;
-  ProductType product_type_;
   std::string device_name_;
   DeviceInfo device_info_;
   ProductConfig config_;

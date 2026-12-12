@@ -5,11 +5,9 @@ GHand C++ SDK includes or links against third-party software. Each third-party c
 ## SOEM
 
 - Name: Simple Open EtherCAT Master (SOEM)
-- Version: 2.0.0
 - Project: https://github.com/OpenEtherCATsociety/SOEM
-- Release tag: `v2.0.0`
-- Commit: `304d1c05eab77dc0d426f1a5cf09c8cc7dc03713`
-- Release short SHA: `304d1c0`
+- Linux and Windows release tag: `v2.0.1`
+- Commit: `49fc34923b973c17700592319159af22157350c9`
 - License: GPLv3 / Commercial dual license
 - Usage in this distribution: GPLv3 option
 - Integration: statically linked into `ghand` (`libsoem.a` / `soem.lib`)
@@ -19,8 +17,8 @@ The original SOEM copyright notices and license terms are preserved. See
 `LICENSES/SOEM-LICENSE.md` and `deps/SOEM_BUILD_INFO.md`.
 
 When distributing binaries built with SOEM, provide the corresponding official
-SOEM 2.0.0 source code identified above. Release binaries must be built from an
-unmodified official SOEM v2.0.0 checkout.
+SOEM source code. Release binaries must be built from an unmodified checkout of
+the official SOEM tag above.
 
 ## libmodbus
 
@@ -32,9 +30,7 @@ unmodified official SOEM v2.0.0 checkout.
 - Local modifications: None expected
 
 Linux:
-- Source builds use system libmodbus. The Linux bundle includes its shared
-  runtime, with versions in `dist/linux/PACKAGES.tsv` and distribution
-  notices in `dist/linux/LICENSES/packages/`.
+- Source builds use system libmodbus.
 - Debian/Ubuntu package: `libmodbus-dev`
 
 Windows:
@@ -72,33 +68,11 @@ See `LICENSES/WinPcap.txt`.
 
 ## Qt (optional tactile display)
 
-- Version: 6.9.1, Windows x64/MSVC 2022 runtime subset.
-- Location: `dist/windows/`.
-- Integration: dynamically linked Core, Gui and Widgets, with Network and Svg
-  dependencies deployed by windeployqt; the bundled DLLs and
-  plugins retain their own upstream license terms and notices.
+- Integration: dynamically linked Core, Gui and Widgets.
 - Project and licensing: https://doc.qt.io/qt-6/licensing.html
 - Corresponding upstream source: https://download.qt.io/archive/qt/6.9/6.9.1/submodules/
-- Original license texts are retained in `dist/windows/LICENSES/Qt/`;
-  deployment is documented in `dist/README.md`.
-- Runtime files are deployed from the local Qt 6.9.1 MSVC 2022 x64 installation
-  using windeployqt. Building the GUI requires a local Qt development installation.
+- Building the GUI requires a local Qt 6 development installation.
 
 ## OpenSSL
 
-On Linux, GHand uses OpenSSL for hashing support. The Linux bundle includes
-its shared runtime and distribution notices in `dist/linux/LICENSES/packages/`.
-
-Exact binary/source versions are recorded in `dist/linux/PACKAGES.tsv`.
-
-
-## Linux runtime bundle
-
-`scripts/package_linux.py` deploys local Qt 6 libraries, plugins and shared
-library dependencies to `dist/linux/`. They remain dynamically linked and
-replaceable. Exact Debian/Ubuntu binary and source package versions are in
-`PACKAGES.tsv`; copyright notices, license terms and source locations are in
-`LICENSES/packages/`, with referenced license texts in `LICENSES/common-licenses/`.
-Matching distribution sources can be obtained using
-`apt-get source <source>=<source_version>` with distribution deb-src repositories.
-The host glibc and ELF loader are not bundled.
+On Linux, GHand uses OpenSSL for hashing support.

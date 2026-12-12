@@ -34,8 +34,8 @@ void GHandCallbackManager::SetJointsCallback(uint16_t slave,
   }
 }
 
-void GHandCallbackManager::SetHandStateCallback(uint16_t slave,
-                                                HandStateCallback callback) {
+void GHandCallbackManager::SetHandDataCallback(uint16_t slave,
+                                               HandStateCallback callback) {
   std::lock_guard<std::mutex> lock(data_mutex_);
   if (callback) {
     hand_state_callbacks_[slave] = callback;
@@ -61,6 +61,7 @@ void GHandCallbackManager::UpdateJoints(uint16_t slave,
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
     SlaveCache& cache = caches_[slave];
+    if (!cache.FeedbackAllowed()) return;
     const auto it = joints_callbacks_.find(slave);
     if (it != joints_callbacks_.end()) {
       // Change detection is based on the "last actually delivered value", not
@@ -74,6 +75,7 @@ void GHandCallbackManager::UpdateJoints(uint16_t slave,
       }
     }
     cache.joints = joints;
+    cache.has_joints = true;
   }
 
   if (callback) {
@@ -81,29 +83,44 @@ void GHandCallbackManager::UpdateJoints(uint16_t slave,
   }
 }
 
-void GHandCallbackManager::UpdateTemperature(uint16_t slave,
-                                             const HandData& temperature,
-                                             HandRuntimeState machine) {
+void GHandCallbackManager::UpdateTemperature(
+    uint16_t slave, const HandData* temperature, const HandRuntimeState* machine) {
   HandStateCallback callback;
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
     SlaveCache& cache = caches_[slave];
-    const bool machine_changed = cache.machine != machine;
-    cache.machine = machine;
-    if (machine == HandRuntimeState::POWER_ON_SELF_TEST) return;
+    // A failed read cannot establish that a confirmed self-test ended.
+    if (!machine && cache.machine_known &&
+        cache.machine == HandRuntimeState::POWER_ON_SELF_TEST) {
+      return;
+    }
+    const bool machine_changed =
+        machine && (!cache.machine_known || cache.machine != *machine);
+    cache.machine_known = machine != nullptr;
+    if (machine) cache.machine = *machine;
+    if (!cache.FeedbackAllowed()) {
+      cache.has_joints = false;
+      cache.has_state = false;
+      cache.has_tactile = false;
+      cache.delivered_joints.clear();
+      return;
+    }
+    if (!temperature) return;
     const auto it = hand_state_callbacks_.find(slave);
     if (it != hand_state_callbacks_.end()) {
       // Change detection runs against the previous cached state, so check
       // before overwriting it.
-      if (machine_changed || HasTemperatureChanged(cache, temperature)) {
+      if (machine_changed || !cache.has_state ||
+          HasTemperatureChanged(cache, *temperature)) {
         callback = it->second;
         cache.last_temp_callback_time = std::chrono::steady_clock::now();
       }
     }
-    cache.state = temperature;
+    cache.state = *temperature;
+    cache.has_state = true;
   }
   if (callback) {
-    callback(temperature);
+    callback(*temperature);
   }
 }
 
@@ -113,7 +130,9 @@ void GHandCallbackManager::UpdateTactileData(
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
     SlaveCache& cache = caches_[slave];
+    if (!cache.FeedbackAllowed()) return;
     cache.tactile = data;
+    cache.has_tactile = true;
     const auto it = tactile_data_callbacks_.find(slave);
     if (it != tactile_data_callbacks_.end()) {
       callback = it->second;
@@ -129,12 +148,9 @@ void GHandCallbackManager::UpdateTactileData(
 ResultOf<HandData> GHandCallbackManager::GetHandData(uint16_t slave) const {
   std::lock_guard<std::mutex> lock(data_mutex_);
   const auto it = caches_.find(slave);
-  if (it == caches_.end()) {
-    return HandData{};
-  }
-  if (it->second.machine == HandRuntimeState::POWER_ON_SELF_TEST) {
-    return {SdkError::DEVICE_REJECTED,
-            "device is performing power-on self-test"};
+  if (it == caches_.end() || !it->second.FeedbackAllowed() ||
+      !it->second.has_state) {
+    return {SdkError::DEVICE_REJECTED, "state feedback is unavailable"};
   }
   return it->second.state;
 }
@@ -143,12 +159,9 @@ ResultOf<std::vector<JointData>> GHandCallbackManager::GetJointsData(
     uint16_t slave) const {
   std::lock_guard<std::mutex> lock(data_mutex_);
   const auto it = caches_.find(slave);
-  if (it == caches_.end()) {
-    return std::vector<JointData>{};
-  }
-  if (it->second.machine == HandRuntimeState::POWER_ON_SELF_TEST) {
-    return {SdkError::DEVICE_REJECTED,
-            "device is performing power-on self-test"};
+  if (it == caches_.end() || !it->second.FeedbackAllowed() ||
+      !it->second.has_joints) {
+    return {SdkError::DEVICE_REJECTED, "joints feedback is unavailable"};
   }
   return it->second.joints;
 }
@@ -157,12 +170,9 @@ ResultOf<std::map<TactileSensorId, TactileData>>
 GHandCallbackManager::GetTactileData(uint16_t slave) const {
   std::lock_guard<std::mutex> lock(data_mutex_);
   const auto it = caches_.find(slave);
-  if (it == caches_.end()) {
-    return std::map<TactileSensorId, TactileData>{};
-  }
-  if (it->second.machine == HandRuntimeState::POWER_ON_SELF_TEST) {
-    return {SdkError::DEVICE_REJECTED,
-            "device is performing power-on self-test"};
+  if (it == caches_.end() || !it->second.FeedbackAllowed() ||
+      !it->second.has_tactile) {
+    return {SdkError::DEVICE_REJECTED, "tactile feedback is unavailable"};
   }
   return it->second.tactile;
 }

@@ -6,7 +6,7 @@
 
 /** \file
  * \brief
- * Headerfile for ec_foe.c
+ * Headerfile for ec_eoe.c
  */
 
 #ifndef _ec_eoe_
@@ -173,6 +173,10 @@ typedef struct OSAL_PACKED
    uint8 data[EC_MAXEOEDATA];
 } ec_EOEt;
 OSAL_PACKED_END
+
+/* Validate EoE structure meets protocol minimum */
+EC_STATIC_ASSERT(offsetof(ec_EOEt, data) == (sizeof(ec_mbxheadert) + EC_MBX_MIN_EOE),
+                 "ec_EOEt incorrect size");
 
 int ecx_EOEdefinehook(ecx_contextt *context, void *hook);
 int ecx_EOEsetIp(ecx_contextt *context,

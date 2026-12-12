@@ -17,7 +17,7 @@ struct Options {
 enum class ParseResult { Run, Help, Error };
 
 inline bool ParseComm(const std::string& value, ghand::CommType& comm) {
-  if (value == "ethercat" || value == "ethcat")
+  if (value == "ethercat")
     comm = ghand::CommType::ETHERCAT;
   else if (value == "canfd") comm = ghand::CommType::CANFD;
   else if (value == "rs485") comm = ghand::CommType::RS485;
@@ -29,11 +29,10 @@ inline void PrintUsage(const char* program, const Options& defaults,
                        bool canfd_only = false,
                        bool legacy = false) {
   std::cout << "Usage: " << program
-            << " [--product ghand5|ghandlite1|auto]"
+            << " [--product ghand5|ghandlite1]"
             << " [--comm ethercat|canfd|rs485] [--device DEVICE]\n"
             << "Defaults: product="
-            << (defaults.product == ghand::ProductType::GHand5 ? "ghand5" :
-                defaults.product == ghand::ProductType::GHandLite1 ? "ghandlite1" : "auto")
+            << (defaults.product == ghand::ProductType::GHand5 ? "ghand5" : "ghandlite1")
             << ", comm="
             << (defaults.comm == ghand::CommType::ETHERCAT ? "ethercat" :
                 defaults.comm == ghand::CommType::CANFD ? "canfd" : "rs485")
@@ -42,7 +41,7 @@ inline void PrintUsage(const char* program, const Options& defaults,
   if (canfd_only)
     std::cout << "This baud-rate example supports CAN-FD only.\n";
   if (legacy)
-    std::cout << "Also accepts: [ethcat|canfd|rs485] [device]\n";
+    std::cout << "Also accepts: [ethercat|canfd|rs485] [device]\n";
 }
 
 inline ParseResult ParseOptions(int argc, char** argv, Options& options,
@@ -65,7 +64,6 @@ inline ParseResult ParseOptions(int argc, char** argv, Options& options,
       if (arg == "--product") {
         if (value == "ghand5") options.product = ghand::ProductType::GHand5;
         else if (value == "ghandlite1") options.product = ghand::ProductType::GHandLite1;
-        else if (value == "auto") options.product = ghand::ProductType::AUTO;
         else {
           std::cerr << "Unknown product: " << value << '\n';
           return ParseResult::Error;

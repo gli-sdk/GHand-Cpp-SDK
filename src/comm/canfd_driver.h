@@ -21,6 +21,11 @@ namespace internal {
  */
 class CANFDDriver {
  public:
+  enum OpenError {
+    kConfigAckTimeout = -4,
+    kInvalidConfigAck = -5,
+  };
+
   CANFDDriver() = default;
   virtual ~CANFDDriver() = default;
 

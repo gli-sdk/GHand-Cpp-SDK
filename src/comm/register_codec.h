@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: 2025-2026 GLITech
 // SPDX-License-Identifier: GPL-3.0-only
 
-#ifndef SRC_COMM_MODBUS_CODEC_H_
-#define SRC_COMM_MODBUS_CODEC_H_
+#ifndef SRC_COMM_REGISTER_CODEC_H_
+#define SRC_COMM_REGISTER_CODEC_H_
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <string>
 #include <utility>
@@ -18,15 +17,17 @@
 namespace ghand {
 namespace internal {
 
-// Poll an input mailbox; a repeated terminal value is accepted after 300 ms.
-bool WaitCommandMailbox(const std::function<bool(uint16_t*)>& read,
-                        int baseline = -1, int timeout_ms = 2000);
-bool WaitConnectionState(const std::function<bool(uint16_t*)>& read);
+size_t JointCommandBytes(JointCommandFormat format);
+size_t HandFeedbackBytes(const HandFeedbackFormat& format);
+
+// Derive an active joint's address in product configuration order.
+bool GetJointControlAddress(const ProductConfig& config, JointId joint,
+                            uint16_t* address);
 
 // Convert a list of big-endian uint16 registers to bytes.
 std::vector<uint8_t> RegistersToBytes(const std::vector<uint16_t>& registers);
 
-// Get the smallest contiguous input-register span covering valid joints.
+// Derive the contiguous feedback span from hand format and joint order.
 bool GetJointInputSpan(const ProductConfig& config, uint16_t* start_addr,
                        int* count);
 
@@ -49,11 +50,9 @@ std::string ParseAsciiSerialNumber(const uint8_t* raw_bytes, size_t len = 19);
 // Returns 0 for unknown, 1 for left hand, 2 for right hand.
 uint8_t ParseHandType(const uint8_t* raw_bytes, size_t len = 2);
 
-// Parse 14 input registers (0x1051~0x105E) into HandData.
-HandData ParseHandInfo(const uint16_t* raw, size_t count = 14);
-
-// Parse 11 input registers (Lite 1 0x1051~0x105B) into HandData.
-HandData ParseHandInfoLite1(const uint16_t* raw, size_t count = 11);
+// Parse product-specific feedback into the common, zero-filled HandData.
+HandData ParseHandInfo(const uint16_t* raw, size_t count,
+                      const HandFeedbackFormat& format);
 
 // Parse 5 input registers into JointData.
 JointData ParseJointData(const uint16_t* raw, JointId joint_id);
@@ -82,21 +81,23 @@ std::vector<float> ParseTactileResultant(const uint16_t* raw, int region_index);
 std::vector<float> ParseTactileDistributed(const uint8_t* data_bytes,
                                            size_t byte_len, int count);
 
-// Encode a JointCommand into six holding-register values.
-std::vector<uint16_t> EncodeJointCommand(const JointCommand& joint);
+// Encode BBhhh[HH] into holding registers, applying the configuration's mode mask.
+std::vector<uint16_t> EncodeJointCommand(const JointCommand& joint,
+                                       const ProductConfig& config);
 
-// Complete Modbus hand frame, including stopped entries for omitted joints.
+// Parse one tactile region after its complete summary/distribution reads.
+TactileData ParseTactileRegion(const uint16_t* summary, int region_index,
+                               const std::vector<uint16_t>& distribution,
+                               int sensor_count);
+
+// Complete hand command, including stopped entries for omitted joints.
+// The mode/enable header is encoded explicitly as one register.
 std::vector<uint16_t> EncodeHandCommand(
     const std::vector<JointCommand>& joints, HandControlMode mode,
     const ProductConfig& config,
-    const std::map<JointId, HandControlMode>& modes);
-
-// EtherCAT RPDO: hand mode/enable followed by 12-byte joint commands.
-std::vector<uint8_t> EncodeEthercatCommand(
-    const ProductConfig& config, HandControlMode mode, bool enabled,
-    const std::map<JointId, JointCommand>& commands);
+    const std::map<JointId, HandControlMode>& modes, bool enabled = true);
 
 }  // namespace internal
 }  // namespace ghand
 
-#endif  // SRC_COMM_MODBUS_CODEC_H_
+#endif  // SRC_COMM_REGISTER_CODEC_H_

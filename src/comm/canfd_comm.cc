@@ -6,25 +6,20 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <exception>
 #include <iomanip>
 #include <map>
 #include <sstream>
 #include <thread>
 
+#include "callback_guard.h"
 #include "ghand/logging.h"
 #include "logging_macros.h"
-#include "modbus_codec.h"
+#include "protocol_constants.h"
+#include "register_codec.h"
 
 namespace ghand {
 namespace internal {
 
-// CANFD valid data lengths (DLC mapping)
-static const uint8_t kCanfdLengths[] = {0, 1,  2,  3,  4,  5,  6,  7,
-                                        8, 12, 16, 20, 24, 32, 48, 64};
-static const int kBaudrateConfigRegister = 0x0004;
-static const int kSlaveIdRegister = 0x0003;
-static const int kClearFaultRegister = 0x001F;
 
 struct CANFDBaudrateConfig {
   uint32_t bitrate;
@@ -66,41 +61,10 @@ static bool ResolveCANFDBaudrateConfig(uint8_t baudrate_gear,
   }
 }
 
-static uint8_t NearestCanfdLength(uint8_t len) {
-  for (uint8_t vl : kCanfdLengths) {
-    if (vl >= len) return vl;
-  }
-  return 64;
-}
-
 CANFDComm::CANFDComm(const ProductConfig& config)
     : driver_(CreateCANFDDriver()), config_(config) {}
 
 CANFDComm::~CANFDComm() { Disconnect(); }
-
-// Arbitration helpers (Python SDK compatible)
-
-uint32_t CANFDComm::PackArbitration(int src_id, int dst_id, int ack,
-                                    int func_code, int start, int end,
-                                    int toggle, int seg_num) {
-  return ((src_id & 0x3F) << 23) | ((dst_id & 0x3F) << 17) |
-         ((ack & 0x01) << 16) | ((func_code & 0xFF) << 8) |
-         ((start & 0x01) << 7) | ((end & 0x01) << 6) | ((toggle & 0x01) << 5) |
-         (seg_num & 0x1F);
-}
-
-void CANFDComm::UnpackArbitration(uint32_t can_id, int* src_id, int* dst_id,
-                                  int* ack, int* func_code, int* start,
-                                  int* end, int* toggle, int* seg_num) {
-  if (src_id) *src_id = (can_id >> 23) & 0x3F;
-  if (dst_id) *dst_id = (can_id >> 17) & 0x3F;
-  if (ack) *ack = (can_id >> 16) & 0x01;
-  if (func_code) *func_code = (can_id >> 8) & 0xFF;
-  if (start) *start = (can_id >> 7) & 0x01;
-  if (end) *end = (can_id >> 6) & 0x01;
-  if (toggle) *toggle = (can_id >> 5) & 0x01;
-  if (seg_num) *seg_num = can_id & 0x1F;
-}
 
 // Frame I/O
 
@@ -109,13 +73,8 @@ bool CANFDComm::SendFrame(uint32_t can_id, const uint8_t* data, uint8_t len) {
     return false;
   }
 
-  canfd::Frame frame;
-  frame.id = can_id;
-  memset(frame.data, 0, sizeof(frame.data));
-  memcpy(frame.data, data, len);
-  frame.len = NearestCanfdLength(len);
-  frame.is_fd = true;
-  frame.is_extended = true;
+  if (len > 64) return false;
+  const auto frame = canfd::EncodeFrame(can_id, data, len);
 
   if (driver_->Send(frame) == 0) {
     return true;
@@ -142,22 +101,17 @@ bool CANFDComm::RecvFrame(uint32_t* can_id, uint8_t* data, uint8_t* len,
 
 // Modbus-over-CANFD transport
 
-bool CANFDComm::ReadRegisters(uint16_t slave, int addr, int count,
-                              std::vector<uint8_t>* out_bytes, int func_code,
-                              int timeout_ms) {
+SdkError CANFDComm::ReadRegisters(uint16_t slave, int addr, int count,
+                                  std::vector<uint8_t>* out_bytes,
+                                  int func_code, int timeout_ms) {
   std::lock_guard<std::mutex> io_lock(io_mutex_);
-  // Command frame data: AddrHi, AddrLo, CountHi, CountLo
-  uint8_t cmd_data[4];
-  cmd_data[0] = (addr >> 8) & 0xFF;
-  cmd_data[1] = addr & 0xFF;
-  cmd_data[2] = (count >> 8) & 0xFF;
-  cmd_data[3] = count & 0xFF;
+  if (!driver_) return SdkError::TRANSPORT_ERROR;
+  const auto request = canfd::EncodeReadRequest(
+      src_id_, static_cast<uint8_t>(slave), static_cast<uint16_t>(addr),
+      static_cast<uint16_t>(count), static_cast<uint8_t>(func_code));
+  if (driver_->Send(request) != 0) return SdkError::TRANSPORT_ERROR;
 
-  uint32_t can_id = PackArbitration(src_id_, slave, 0, func_code, 1, 1, 0, 0);
-  if (!SendFrame(can_id, cmd_data, 4)) return false;
-
-  // Gather response segments
-  std::map<int, std::vector<uint8_t>> segments;
+  canfd::ReadResponseAssembler assembler;
   auto start_time = std::chrono::steady_clock::now();
 
   while (true) {
@@ -165,7 +119,7 @@ bool CANFDComm::ReadRegisters(uint16_t slave, int addr, int count,
     int elapsed_ms = static_cast<int>(
         std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
     if (elapsed_ms >= timeout_ms) {
-      return false;
+      return SdkError::TIMEOUT;
     }
 
     uint32_t resp_id = 0;
@@ -177,94 +131,37 @@ bool CANFDComm::ReadRegisters(uint16_t slave, int addr, int count,
 
     int r_src = 0, r_dst = 0, r_ack = 0, r_fc = 0, r_start = 0, r_end = 0,
         r_toggle = 0, r_seg = 0;
-    UnpackArbitration(resp_id, &r_src, &r_dst, &r_ack, &r_fc, &r_start, &r_end,
+    canfd::UnpackArbitration(resp_id, &r_src, &r_dst, &r_ack, &r_fc, &r_start, &r_end,
                       &r_toggle, &r_seg);
 
     if (r_ack != 1 || r_dst != src_id_ || r_src != slave) continue;
 
-    // Exception response?
+    // Exception response: the device answered but refused the request.
     if (r_fc == (0x80 | func_code)) {
-      return false;
+      return SdkError::DEVICE_REJECTED;
     }
     if (r_fc != func_code) continue;
 
-    // Single-frame response
-    if (r_start == 1 && r_end == 1) {
-      if (resp_len < count * 2 + 1) continue;
-      out_bytes->assign(resp_data + 1, resp_data + 1 + count * 2);
-      return true;
-    }
-
-    // Multi-frame response
-    if ((r_start == 1 && r_seg != 0) || (r_seg == 0 && r_start != 1) ||
-        r_toggle != r_seg % 2 || (r_seg > 0 && !segments.count(r_seg - 1)))
-      continue;
-    std::vector<uint8_t> seg_data(resp_data, resp_data + resp_len);
-    if (r_seg == 0 && !seg_data.empty()) {
-      seg_data.erase(seg_data.begin());  // strip Modbus byte-count prefix
-    }
-    segments[r_seg] = std::move(seg_data);
-
-    if (r_end == 1) {
-      // Reassemble
-      out_bytes->clear();
-      for (const auto& kv : segments) {
-        out_bytes->insert(out_bytes->end(), kv.second.begin(), kv.second.end());
-      }
-      if (segments.size() != static_cast<size_t>(r_seg + 1)) continue;
-      if (out_bytes->size() < static_cast<size_t>(count * 2)) {
-        segments.clear();
-        continue;
-      }
-      out_bytes->resize(count * 2);
-      return true;
-    }
+    if (assembler.Feed(r_start, r_end, r_toggle, r_seg, resp_data, resp_len,
+                       count, out_bytes)) return SdkError::OK;
   }
 }
 
-bool CANFDComm::WriteRegisters(uint16_t slave, int addr,
-                               const std::vector<uint8_t>& data,
-                               int timeout_ms) {
+SdkError CANFDComm::WriteRegisters(uint16_t slave, int addr,
+                                   const std::vector<uint8_t>& data,
+                                   int timeout_ms) {
   std::lock_guard<std::mutex> io_lock(io_mutex_);
-  uint8_t func_code;
-  std::vector<uint8_t> payload;
-
-  if (data.size() == 2) {
-    // Single register write (FC 0x06)
-    func_code = 0x06;
-    uint16_t value = (data[0] << 8) | data[1];
-    payload.resize(4);
-    payload[0] = (addr >> 8) & 0xFF;
-    payload[1] = addr & 0xFF;
-    payload[2] = (value >> 8) & 0xFF;
-    payload[3] = value & 0xFF;
-  } else {
-    // Multiple register write (FC 0x10)
-    func_code = 0x10;
-    int reg_count = static_cast<int>(data.size() / 2);
-    payload.resize(5 + data.size());
-    payload[0] = (addr >> 8) & 0xFF;
-    payload[1] = addr & 0xFF;
-    payload[2] = (reg_count >> 8) & 0xFF;
-    payload[3] = reg_count & 0xFF;
-    payload[4] = static_cast<uint8_t>(data.size());
-    memcpy(payload.data() + 5, data.data(), data.size());
+  if (!driver_) return SdkError::TRANSPORT_ERROR;
+  const auto frames = canfd::EncodeWriteRequest(
+      src_id_, static_cast<uint8_t>(slave), static_cast<uint16_t>(addr), data);
+  if (frames.empty()) return SdkError::INVALID_ARGUMENT;
+  int func_code = 0;
+  canfd::UnpackArbitration(frames.front().id, nullptr, nullptr, nullptr,
+                          &func_code, nullptr, nullptr, nullptr, nullptr);
+  for (const auto& frame : frames) {
+    if (driver_->Send(frame) != 0) return SdkError::TRANSPORT_ERROR;
   }
-
-  // Segmented transmit
-  const int kSegSize = 64;
-  int num_segs = (static_cast<int>(payload.size()) + kSegSize - 1) / kSegSize;
-  for (int seg_idx = 0; seg_idx < num_segs; ++seg_idx) {
-    int start = seg_idx == 0 ? 1 : 0;
-    int end = seg_idx == num_segs - 1 ? 1 : 0;
-    int toggle = seg_idx % 2;
-    int offset = seg_idx * kSegSize;
-    int seg_len = std::min(kSegSize, static_cast<int>(payload.size()) - offset);
-
-    uint32_t can_id = PackArbitration(src_id_, slave, 0, func_code, start, end,
-                                      toggle, seg_idx);
-    if (!SendFrame(can_id, payload.data() + offset, seg_len)) return false;
-  }
+  const auto& payload = frames.front().data;
 
   // Wait for single-frame response
   auto start_time = std::chrono::steady_clock::now();
@@ -273,7 +170,7 @@ bool CANFDComm::WriteRegisters(uint16_t slave, int addr,
     int elapsed_ms = static_cast<int>(
         std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
     if (elapsed_ms >= timeout_ms) {
-      return false;
+      return SdkError::TIMEOUT;
     }
 
     uint32_t resp_id = 0;
@@ -284,33 +181,36 @@ bool CANFDComm::WriteRegisters(uint16_t slave, int addr,
       continue;
 
     int r_src = 0, r_dst = 0, r_ack = 0, r_fc = 0, r_start = 0, r_end = 0;
-    UnpackArbitration(resp_id, &r_src, &r_dst, &r_ack, &r_fc, &r_start, &r_end,
+    canfd::UnpackArbitration(resp_id, &r_src, &r_dst, &r_ack, &r_fc, &r_start, &r_end,
                       nullptr, nullptr);
 
     if (r_ack != 1 || r_dst != src_id_ || r_src != slave) continue;
     if (r_fc == (0x80 | func_code)) {
-      return false;
+      return SdkError::DEVICE_REJECTED;
     }
     if (r_fc == func_code && r_start == 1 && r_end == 1) {
-      if (resp_len < 4) return false;
-      return resp_data[0] == payload[0] && resp_data[1] == payload[1] &&
-             resp_data[2] == payload[2] && resp_data[3] == payload[3];
+      if (resp_len < 4) return SdkError::PROTOCOL_ERROR;
+      const bool echo_matches =
+          resp_data[0] == payload[0] && resp_data[1] == payload[1] &&
+          resp_data[2] == payload[2] && resp_data[3] == payload[3];
+      return echo_matches ? SdkError::OK : SdkError::PROTOCOL_ERROR;
     }
   }
 }
 
-bool CANFDComm::WriteSingleRegister(uint16_t slave, int addr, uint16_t value,
-                                    int timeout_ms) {
+SdkError CANFDComm::WriteSingleRegister(uint16_t slave, int addr,
+                                        uint16_t value, int timeout_ms) {
   std::vector<uint8_t> data = {static_cast<uint8_t>((value >> 8) & 0xFF),
                                static_cast<uint8_t>(value & 0xFF)};
   return WriteRegisters(slave, addr, data, timeout_ms);
 }
 
-bool CANFDComm::WaitInputResult(uint16_t slave, int addr, int baseline) {
+SdkError CANFDComm::WaitInputResult(uint16_t slave, int addr, int baseline) {
   return WaitCommandMailbox(
       [this, addr, slave](uint16_t* value) {
         std::vector<uint8_t> bytes;
-        if (!ReadInputBytes(slave, addr, 1, &bytes) || bytes.size() < 2)
+        if (ReadInputBytes(slave, addr, 1, &bytes) != SdkError::OK ||
+            bytes.size() < 2)
           return false;
         *value = static_cast<uint16_t>((bytes[0] << 8) | bytes[1]);
         return true;
@@ -334,7 +234,7 @@ bool CANFDComm::DetectNode(uint8_t slave_id, int timeout_ms) {
     uint8_t len = 0;
     if (!RecvFrame(&id, bytes, &len, 50)) continue;
     int src, dst, ack, fc;
-    UnpackArbitration(id, &src, &dst, &ack, &fc, nullptr, nullptr, nullptr,
+    canfd::UnpackArbitration(id, &src, &dst, &ack, &fc, nullptr, nullptr, nullptr,
                       nullptr);
     if (ack == 0 && fc == 0x44 && src == dst) {
       for (int i = 0; i < count; ++i)
@@ -344,7 +244,7 @@ bool CANFDComm::DetectNode(uint8_t slave_id, int timeout_ms) {
   for (int i = 0; i < count; ++i) {
     uint8_t target = candidates[i];
     uint8_t probe[8] = {0, 0, 0, 1, target, 0, 0, 0};
-    if (!SendFrame(PackArbitration(src_id_, target, 0, 0x44), probe, 8))
+    if (!SendFrame(canfd::PackArbitration(src_id_, target, 0, 0x44), probe, 8))
       continue;
     deadline = std::chrono::steady_clock::now() +
                std::chrono::milliseconds(timeout_ms);
@@ -354,7 +254,7 @@ bool CANFDComm::DetectNode(uint8_t slave_id, int timeout_ms) {
       uint8_t len = 0;
       if (!RecvFrame(&id, bytes, &len, 50)) continue;
       int src, dst, ack, fc;
-      UnpackArbitration(id, &src, &dst, &ack, &fc, nullptr, nullptr, nullptr,
+      canfd::UnpackArbitration(id, &src, &dst, &ack, &fc, nullptr, nullptr, nullptr,
                         nullptr);
       if (ack != 1 || dst != src_id_ || src != target) continue;
       if (fc == 0xC4) {
@@ -370,14 +270,17 @@ bool CANFDComm::DetectNode(uint8_t slave_id, int timeout_ms) {
 }
 
 bool CANFDComm::EstablishConnection(uint8_t slave, int timeout_ms) {
-  if (!WriteSingleRegister(slave, 0x0000, 1, timeout_ms)) {
+  if (WriteSingleRegister(slave, protocol::kConnectionControlRegister,
+                          1, timeout_ms) != SdkError::OK) {
     GHAND_LOG_WARNING("CANFD connect write failed for slave 0x"
                       << std::hex << static_cast<int>(slave) << std::dec);
     return false;
   }
   if (!WaitConnectionState([this, slave](uint16_t* value) {
         std::vector<uint8_t> bytes;
-        if (!ReadInputBytes(slave, 0x1047, 1, &bytes) || bytes.size() < 2)
+        if (ReadInputBytes(slave, protocol::kConnectionStateRegister, 1,
+                           &bytes) != SdkError::OK ||
+            bytes.size() < 2)
           return false;
         *value = static_cast<uint16_t>((bytes[0] << 8) | bytes[1]);
         return true;
@@ -386,7 +289,7 @@ bool CANFDComm::EstablishConnection(uint8_t slave, int timeout_ms) {
                       << std::hex << static_cast<int>(slave) << std::dec);
     return false;
   }
-  if (!WaitInputResult(slave, 0x1026)) {
+  if (WaitInputResult(slave, protocol::kConnectResultRegister) != SdkError::OK) {
     GHAND_LOG_WARNING("CANFD connect result not successful for slave 0x"
                       << std::hex << static_cast<int>(slave) << std::dec);
     return false;
@@ -395,7 +298,7 @@ bool CANFDComm::EstablishConnection(uint8_t slave, int timeout_ms) {
 }
 
 void CANFDComm::DeleteConnection(uint16_t slave) {
-  WriteSingleRegister(slave, 0x0000, 2, 100);
+  WriteSingleRegister(slave, protocol::kConnectionControlRegister, 2, 100);
 }
 
 int CANFDComm::Connect(const std::string& device_name, uint8_t slave_id,
@@ -418,11 +321,16 @@ int CANFDComm::Connect(const std::string& device_name, uint8_t slave_id,
     return -1;
   }
 
-  if (driver_->Open(device_name, baudrate_config.bitrate,
-                    baudrate_config.dbitrate,
-                    baudrate_config.bitrate_sample_point,
-                    baudrate_config.dbitrate_sample_point) != 0) {
+  int open_result = driver_->Open(device_name, baudrate_config.bitrate,
+                                  baudrate_config.dbitrate,
+                                  baudrate_config.bitrate_sample_point,
+                                  baudrate_config.dbitrate_sample_point);
+  if (open_result != 0) {
     GHAND_LOG_ERROR("Failed to open CANFD channel: " << device_name);
+    if (open_result == CANFDDriver::kConfigAckTimeout ||
+        open_result == CANFDDriver::kInvalidConfigAck) {
+      return open_result;
+    }
     return -2;
   }
   GHAND_LOG_INFO("CANFD channel opened: "
@@ -509,16 +417,20 @@ void CANFDComm::UpdateConfig(const ProductConfig& config) {
   if (IsConnected()) EnsurePollStarted();
 }
 
-bool CANFDComm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
-  if (!IsConnected() || slave == 0 || new_slave_id == 0 ||
-      new_slave_id > 0x3F || TargetSlaves(slave).empty())
-    return false;
-  if (slave == new_slave_id) return true;
-  if (!TargetSlaves(new_slave_id).empty()) return false;
+SdkError CANFDComm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || new_slave_id == 0 || new_slave_id > 0x3F ||
+      TargetSlaves(slave).empty())
+    return SdkError::INVALID_ARGUMENT;
+  if (slave == new_slave_id) return SdkError::OK;
+  if (!TargetSlaves(new_slave_id).empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
-  if (!WriteSingleRegister(slave, kSlaveIdRegister, (new_slave_id << 8) | 1))
-    return false;
-  if (!WaitInputResult(new_slave_id, 0x1029)) return false;
+  SdkError error =
+      WriteSingleRegister(slave, protocol::kSlaveIdRegister,
+                          (new_slave_id << 8) | 1);
+  if (error != SdkError::OK) return error;
+  error = WaitInputResult(new_slave_id, protocol::kSetSlaveIdResultRegister);
+  if (error != SdkError::OK) return error;
   std::lock_guard<std::mutex> hands_lock(hands_mutex_);
   auto hand = hands_[slave];
   hands_.erase(slave);
@@ -530,28 +442,28 @@ bool CANFDComm::SetSlaveId(uint16_t slave, uint8_t new_slave_id) {
   joint_modes_.erase(slave);
   tactile_open_hands_[new_slave_id] = tactile_open_hands_[slave];
   tactile_open_hands_.erase(slave);
-  return true;
+  return SdkError::OK;
 }
 
-bool CANFDComm::SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) {
-  if (slave == 0 || TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected()) return false;
+SdkError CANFDComm::SetBaudrateConfig(uint16_t slave, uint8_t baudrate_gear) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty()) {
+    return SdkError::INVALID_ARGUMENT;
+  }
   if (baudrate_gear > static_cast<uint8_t>(CANFDBitTiming::TIMING_1M_5M)) {
-    return false;
+    return SdkError::INVALID_ARGUMENT;
   }
-  if (!WriteSingleRegister(slave, kBaudrateConfigRegister,
-                           (baudrate_gear << 8) | 1)) {
-    return false;
-  }
-  return WaitInputResult(slave, 0x102A);
+  SdkError error = WriteSingleRegister(slave, protocol::kBaudrateConfigRegister,
+                                       (baudrate_gear << 8) | 1);
+  if (error != SdkError::OK) return error;
+  return WaitInputResult(slave, protocol::kSetBaudrateResultRegister);
 }
 
 // Device info
 
-bool CANFDComm::ReadInputBytes(uint16_t slave, int addr, int count,
-                               std::vector<uint8_t>* bytes) {
-  if (bytes == nullptr) return false;
+SdkError CANFDComm::ReadInputBytes(uint16_t slave, int addr, int count,
+                                   std::vector<uint8_t>* bytes) {
+  if (bytes == nullptr) return SdkError::INVALID_ARGUMENT;
   return ReadRegisters(slave, addr, count, bytes, 0x04);
 }
 
@@ -559,40 +471,49 @@ DeviceInfo CANFDComm::GetDeviceInfo(uint16_t slave) {
   DeviceInfo info;
   if (!IsConnected()) return info;
   std::vector<uint8_t> bytes;
-  if (ReadInputBytes(slave, 0x100A, 8, &bytes))
+  if (ReadInputBytes(slave, protocol::kDeviceNameRegister,
+                     8, &bytes) == SdkError::OK)
     info.device_name = ParseDeviceName(bytes.data(), bytes.size());
-  if (ReadInputBytes(slave, 0x1000, 10, &bytes))
+  if (ReadInputBytes(slave, protocol::kSerialNumberRegister,
+                     10, &bytes) == SdkError::OK)
     info.serial_number = ParseAsciiSerialNumber(bytes.data(), bytes.size());
   auto version = [this, slave](int addr) -> std::string {
     std::vector<uint8_t> bytes;
-    if (!ReadInputBytes(slave, addr, 1, &bytes) || bytes.size() < 2)
+    if (ReadInputBytes(slave, addr, 1, &bytes) != SdkError::OK ||
+        bytes.size() < 2)
       return "N/A";
     return ParsePackedFirmwareVersion(
         static_cast<uint16_t>((bytes[0] << 8) | bytes[1]));
   };
-  const bool lite1 = config_.product_type == ProductType::GHandLite1 ||
-                     (config_.product_type == ProductType::AUTO &&
-                      info.device_name == "GHand Lite 1");
+  const bool lite1 = config_.product_type == ProductType::GHandLite1;
   if (lite1) {
-    info.software_version = version(0x1019);
-    info.tactile_sensor_version = version(0x101B);
-    info.motor_driver_version = version(0x101C);
-    info.firmware_package_version = version(0x101D);
+    info.software_version = version(protocol::kSoftwareVersionRegister);
+    info.tactile_sensor_version =
+        version(protocol::kTactileSensorVersionRegister);
+    info.motor_driver_version = version(protocol::kMotorDriverVersionRegister);
+    info.firmware_package_version =
+        version(protocol::kFirmwarePackageVersionRegister);
   } else {
-    info.software_version = version(0x1019);
-    info.position_sensor_version = version(0x101A);
-    info.tactile_sensor_version = version(0x101B);
-    info.motor_driver_version = version(0x101C);
-    info.firmware_package_version = version(0x101D);
-    info.thumb_tactile_sensor_version = version(0x101E);
-    info.finger_tactile_sensor_version = version(0x101F);
+    info.software_version = version(protocol::kSoftwareVersionRegister);
+    info.position_sensor_version =
+        version(protocol::kPositionSensorVersionRegister);
+    info.tactile_sensor_version =
+        version(protocol::kTactileSensorVersionRegister);
+    info.motor_driver_version = version(protocol::kMotorDriverVersionRegister);
+    info.firmware_package_version =
+        version(protocol::kFirmwarePackageVersionRegister);
+    info.thumb_tactile_sensor_version =
+        version(protocol::kThumbTactileVersionRegister);
+    info.finger_tactile_sensor_version =
+        version(protocol::kFingerTactileVersionRegister);
   }
   return info;
 }
 
 HandType CANFDComm::GetHandType(uint16_t slave) {
   std::vector<uint8_t> bytes;
-  if (!ReadInputBytes(slave, 0x1012, 1, &bytes)) {
+  if (ReadInputBytes(slave, protocol::kHandTypeRegister,
+                     1, &bytes) != SdkError::OK) {
     GHAND_LOG_ERROR("Failed to read hand type over CANFD");
     return HandType::NONE;
   }
@@ -604,174 +525,225 @@ HandType CANFDComm::GetHandType(uint16_t slave) {
 
 // Motion control
 
-bool CANFDComm::MoveJoints(uint16_t slave,
-                           const std::vector<JointCommand>& joints,
-                           HandControlMode mode) {
+SdkError CANFDComm::MoveJoints(uint16_t slave,
+                               const std::vector<JointCommand>& joints,
+                               HandControlMode mode) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = MoveJoints(id, joints, mode) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = MoveJoints(id, joints, mode);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || joints.empty()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
+  if (joints.empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
-  auto data = EncodeHandCommand(joints, mode, config_, joint_modes_[slave]);
-  if (!WriteRegisters(slave, config_.mode_register, RegistersToBytes(data)))
-    return false;
+  auto data = EncodeHandCommand(joints, mode, config_, joint_modes_[slave], true);
+  const SdkError error =
+      WriteRegisters(slave, config_.mode_register, RegistersToBytes(data));
+  if (error != SdkError::OK) return error;
   hand_modes_[slave] = mode;
   for (const auto& joint : joints) {
-    if (!config_.joint_control_registers.count(joint.id)) continue;
+    if (!config_.joint_limits.count(joint.id)) continue;
     joint_modes_[slave][joint.id] =
         static_cast<HandControlMode>(joint.control_mode);
   }
-  return true;
+  return SdkError::OK;
 }
 
-bool CANFDComm::Stop(uint16_t slave) {
+SdkError CANFDComm::Stop(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = Stop(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = Stop(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
-  if (!WriteSingleRegister(slave, config_.mode_register,
-                           0x0100 | static_cast<uint8_t>(hand_modes_[slave])))
-    return false;
-  for (const auto& entry : config_.joint_control_registers) {
+  SdkError error =
+      WriteSingleRegister(slave, config_.mode_register,
+                          0x0100 | static_cast<uint8_t>(hand_modes_[slave]));
+  if (error != SdkError::OK) return error;
+  for (JointId id : config_.valid_joints) {
+    if (!config_.joint_limits.count(id)) continue;
+    uint16_t address = 0;
+    if (!GetJointControlAddress(config_, id, &address)) {
+      return SdkError::CONFIG_ERROR;
+    }
     uint16_t value =
-        0x0200 | static_cast<uint8_t>(joint_modes_[slave][entry.first]);
-    if (!WriteSingleRegister(slave, entry.second, value)) return false;
+        0x0200 | static_cast<uint8_t>(joint_modes_[slave][id]);
+    error = WriteSingleRegister(slave, address, value);
+    if (error != SdkError::OK) return error;
   }
-  return true;
+  return SdkError::OK;
 }
 
-bool CANFDComm::DisableHand(uint16_t slave) {
+SdkError CANFDComm::DisableHand(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = DisableHand(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = DisableHand(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   return WriteSingleRegister(slave, config_.mode_register,
                              static_cast<uint8_t>(hand_modes_[slave]));
 }
 
-bool CANFDComm::AccessParameters(uint16_t slave, int command_addr,
-                                 int parameter_addr,
-                                 std::vector<uint16_t>* values, bool write) {
-  if (!IsConnected() || slave == 0 || TargetSlaves(slave).empty() ||
-      config_.product_type != ProductType::GHand5 || !values || values->empty())
-    return false;
+SdkError CANFDComm::AccessParameters(uint16_t slave, int command_addr,
+                                     int parameter_addr,
+                                     std::vector<uint16_t>* values, bool write) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty() || !values || values->empty())
+    return SdkError::INVALID_ARGUMENT;
+  if (config_.product_type != ProductType::GHand5)
+    return SdkError::NOT_SUPPORTED;
   std::lock_guard<std::mutex> command_lock(command_mutex_);
   const int count = static_cast<int>(values->size());
   // PID command 0x0021 uses input mailbox 0x102B.
-  const int mailbox_addr = command_addr + 0x100A;
+  const int mailbox_addr = command_addr + protocol::kCommandResultRegisterOffset;
   std::vector<uint8_t> bytes;
-  if (!ReadInputBytes(slave, mailbox_addr, 1, &bytes) || bytes.size() != 2)
-    return false;
+  const SdkError read_error = ReadInputBytes(slave, mailbox_addr, 1, &bytes);
+  if (read_error != SdkError::OK) return read_error;
+  if (bytes.size() != 2) return SdkError::PROTOCOL_ERROR;
   const uint16_t baseline = static_cast<uint16_t>((bytes[0] << 8) | bytes[1]);
   if (write) {
     const auto encoded = RegistersToBytes(*values);
-    if (!WriteRegisters(slave, parameter_addr, encoded) ||
-        !ReadRegisters(slave, parameter_addr, count, &bytes, 0x03) ||
-        bytes != encoded)
-      return false;
+    SdkError error = WriteRegisters(slave, parameter_addr, encoded);
+    if (error != SdkError::OK) return error;
+    error = ReadRegisters(slave, parameter_addr, count, &bytes, 0x03);
+    if (error != SdkError::OK) return error;
+    if (bytes != encoded) return SdkError::PROTOCOL_ERROR;
   }
-  if (!WriteSingleRegister(slave, command_addr, write ? 1 : 2) ||
-      !WaitInputResult(slave, mailbox_addr, baseline))
-    return false;
-  if (write) return true;
-  if (!ReadRegisters(slave, parameter_addr, count, &bytes, 0x03) ||
-      bytes.size() != static_cast<size_t>(count * 2))
-    return false;
+  SdkError error = WriteSingleRegister(slave, command_addr, write ? 1 : 2);
+  if (error != SdkError::OK) return error;
+  error = WaitInputResult(slave, mailbox_addr, baseline);
+  if (error != SdkError::OK) return error;
+  if (write) return SdkError::OK;
+  error = ReadRegisters(slave, parameter_addr, count, &bytes, 0x03);
+  if (error != SdkError::OK) return error;
+  if (bytes.size() != static_cast<size_t>(count * 2))
+    return SdkError::PROTOCOL_ERROR;
   std::vector<uint16_t> readback;
   for (size_t i = 0; i < bytes.size(); i += 2)
     readback.push_back(static_cast<uint16_t>((bytes[i] << 8) | bytes[i + 1]));
   *values = std::move(readback);
-  return true;
+  return SdkError::OK;
 }
 
-bool CANFDComm::GetPidParameters(uint16_t slave,
-                                 std::vector<uint16_t>* values) {
-  if (!values) return false;
+SdkError CANFDComm::GetPidParameters(uint16_t slave,
+                                     std::vector<uint16_t>* values) {
+  if (!values) return SdkError::INVALID_ARGUMENT;
   std::vector<uint16_t> parameters(39);
-  if (!AccessParameters(slave, 0x0021, 0x0315, &parameters, false))
-    return false;
+  const SdkError error =
+      AccessParameters(slave, protocol::kPidCommandRegister,
+                          protocol::kPidParametersRegister, &parameters, false);
+  if (error != SdkError::OK) return error;
   *values = std::move(parameters);
-  return true;
+  return SdkError::OK;
 }
 
-bool CANFDComm::SetPidParameters(uint16_t slave,
-                                 const std::vector<uint16_t>& values) {
-  if (values.size() != 39) return false;
+SdkError CANFDComm::SetPidParameters(uint16_t slave,
+                                     const std::vector<uint16_t>& values) {
+  if (values.size() != 39) return SdkError::INVALID_ARGUMENT;
   auto parameters = values;
-  return AccessParameters(slave, 0x0021, 0x0315, &parameters, true);
+  return AccessParameters(slave, protocol::kPidCommandRegister,
+                          protocol::kPidParametersRegister, &parameters, true);
 }
 
 // System operations
 
-bool CANFDComm::ClearFault(uint16_t slave) {
+SdkError CANFDComm::ClearFault(uint16_t slave) {
   if (slave == 0) {
     auto ids = TargetSlaves(0);
-    bool ok = !ids.empty();
-    for (uint16_t id : ids) ok = ClearFault(id) && ok;
-    return ok;
+    if (ids.empty()) return SdkError::NOT_CONNECTED;
+    SdkError first_error = SdkError::OK;
+    for (uint16_t id : ids) {
+      const SdkError error = ClearFault(id);
+      if (error != SdkError::OK && first_error == SdkError::OK) {
+        first_error = error;
+      }
+    }
+    return first_error;
   }
-  if (TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected()) return false;
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (TargetSlaves(slave).empty()) return SdkError::INVALID_ARGUMENT;
   int previous = -1;
   std::vector<uint8_t> bytes;
-  if (ReadInputBytes(slave, 0x1027, 1, &bytes) && bytes.size() >= 2)
+  if (ReadInputBytes(slave, protocol::kClearFaultResultRegister, 1,
+                     &bytes) == SdkError::OK &&
+      bytes.size() >= 2)
     previous = (bytes[0] << 8) | bytes[1];
-  if (!WriteSingleRegister(slave, kClearFaultRegister, 0x0001)) return false;
-  return WaitInputResult(slave, 0x1027, previous);
+  const SdkError error =
+      WriteSingleRegister(slave, protocol::kClearFaultRegister, 0x0001);
+  if (error != SdkError::OK) return error;
+  return WaitInputResult(slave, protocol::kClearFaultResultRegister, previous);
 }
 
 // Tactile sensor
 
-bool CANFDComm::WriteTactileControl(uint16_t slave, uint16_t command) {
-  if (!IsConnected()) return false;
+SdkError CANFDComm::WriteTactileControl(uint16_t slave, uint16_t command) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
   int previous = -1;
   std::vector<uint8_t> bytes;
-  if (ReadInputBytes(slave, 0x1028, 1, &bytes) && bytes.size() >= 2)
+  if (ReadInputBytes(slave, protocol::kTactileControlResultRegister, 1,
+                     &bytes) == SdkError::OK &&
+      bytes.size() >= 2)
     previous = (bytes[0] << 8) | bytes[1];
-  if (!WriteSingleRegister(slave, config_.tactile_control_register, command))
-    return false;
-  return WaitInputResult(slave, 0x1028, previous);
+  const SdkError error =
+      WriteSingleRegister(slave, config_.tactile_control_register, command);
+  if (error != SdkError::OK) return error;
+  return WaitInputResult(slave, protocol::kTactileControlResultRegister, previous);
 }
 
-bool CANFDComm::OpenTactile(uint16_t slave) {
-  if (TargetSlaves(slave).size() != 1 || slave == 0) return false;
-  if (!WriteTactileControl(slave, 1)) return false;
+SdkError CANFDComm::OpenTactile(uint16_t slave) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).size() != 1)
+    return SdkError::INVALID_ARGUMENT;
+  const SdkError error = WriteTactileControl(slave, 1);
+  if (error != SdkError::OK) return error;
   std::lock_guard<std::mutex> lock(hands_mutex_);
   tactile_open_hands_[slave] = true;
-  return true;
+  return SdkError::OK;
 }
 
-bool CANFDComm::CloseTactile(uint16_t slave) {
-  if (TargetSlaves(slave).size() != 1 || slave == 0) return false;
-  if (!WriteTactileControl(slave, 2)) return false;
+SdkError CANFDComm::CloseTactile(uint16_t slave) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).size() != 1)
+    return SdkError::INVALID_ARGUMENT;
+  const SdkError error = WriteTactileControl(slave, 2);
+  if (error != SdkError::OK) return error;
   std::lock_guard<std::mutex> lock(hands_mutex_);
   tactile_open_hands_[slave] = false;
-  return true;
+  return SdkError::OK;
 }
 
-bool CANFDComm::ZeroTactile(uint16_t slave) {
-  if (TargetSlaves(slave).size() != 1 || slave == 0) return false;
-  if (!WriteTactileControl(slave, 4)) return false;
-
-  return true;
+SdkError CANFDComm::ZeroTactile(uint16_t slave) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).size() != 1)
+    return SdkError::INVALID_ARGUMENT;
+  return WriteTactileControl(slave, 4);
 }
 
 // Data retrieval
@@ -784,7 +756,7 @@ std::vector<JointData> CANFDComm::GetJoints(uint16_t slave) {
   if (!GetJointInputSpan(config_, &start_addr, &count)) return {};
 
   std::vector<uint8_t> bytes;
-  if (!ReadInputBytes(slave, start_addr, count, &bytes)) {
+  if (ReadInputBytes(slave, start_addr, count, &bytes) != SdkError::OK) {
     GHAND_LOG_ERROR("Failed to read joints over CANFD");
     return {};
   }
@@ -800,10 +772,13 @@ HandData CANFDComm::GetHandInfo(uint16_t slave, bool* ok) {
   if (ok) *ok = false;
   if (!IsConnected()) return HandData{};
 
-  const bool lite1 = config_.product_type == ProductType::GHandLite1;
-  const int register_count = lite1 ? 11 : 14;
+  if (config_.joint_command_format == JointCommandFormat::UNSPECIFIED) return HandData{};
+  const int register_count = static_cast<int>(
+      HandFeedbackBytes(config_.hand_feedback_format) / 2);
   std::vector<uint8_t> bytes;
-  if (!ReadInputBytes(slave, 0x1051, register_count, &bytes)) {
+  if (ReadInputBytes(slave, protocol::kHandFeedbackRegister,
+                     register_count, &bytes) !=
+      SdkError::OK) {
     GHAND_LOG_ERROR("Failed to read hand info over CANFD");
     return HandData{};
   }
@@ -812,8 +787,7 @@ HandData CANFDComm::GetHandInfo(uint16_t slave, bool* ok) {
     regs.push_back(static_cast<uint16_t>((bytes[i] << 8) | bytes[i + 1]));
   }
   if (ok) *ok = true;
-  return lite1 ? ParseHandInfoLite1(regs.data(), regs.size())
-               : ParseHandInfo(regs.data(), regs.size());
+  return ParseHandInfo(regs.data(), regs.size(), config_.hand_feedback_format);
 }
 
 std::map<TactileSensorId, TactileData> CANFDComm::GetTactileData(
@@ -822,7 +796,8 @@ std::map<TactileSensorId, TactileData> CANFDComm::GetTactileData(
   if (!IsConnected() || !config_.has_tactile) return data;
 
   std::vector<uint8_t> bytes;
-  if (!ReadInputBytes(slave, 0x111A, 16, &bytes)) {
+  if (ReadInputBytes(slave, protocol::kTactileFeedbackRegister,
+                     16, &bytes) != SdkError::OK) {
     GHAND_LOG_ERROR("Failed to read tactile status over CANFD");
     return data;
   }
@@ -831,31 +806,26 @@ std::map<TactileSensorId, TactileData> CANFDComm::GetTactileData(
     regs.push_back(static_cast<uint16_t>((bytes[i] << 8) | bytes[i + 1]));
   }
 
-  std::pair<uint8_t, uint8_t> tactile_err = ParseTactileStateError(regs[0]);
-
-  int current_addr = 0x111A + 16;
+  int current_addr = protocol::kTactileFeedbackRegister + 16;
   for (size_t i = 0; i < config_.tactile_regions.size(); ++i) {
     const auto& region = config_.tactile_regions[i];
-    TactileData rt;
-    rt.state = (tactile_err.first & (1 << static_cast<int>(i))) != 0;
-    rt.resultant_force =
-        ParseTactileResultant(regs.data(), static_cast<int>(i));
-
     int dist_regs = (region.sensor_count * 3 + 1) / 2;
     std::vector<uint8_t> dist_bytes;
-    if (!ReadInputBytes(slave, current_addr, dist_regs, &dist_bytes)) {
+    if (ReadInputBytes(slave, current_addr, dist_regs, &dist_bytes) !=
+        SdkError::OK) {
       GHAND_LOG_ERROR("Failed to read tactile region over CANFD");
       return data;
     }
-    // Byte arrays are stored low byte first within each Modbus register.
+    std::vector<uint16_t> dist_data;
     for (size_t j = 0; j + 1 < dist_bytes.size(); j += 2)
-      std::swap(dist_bytes[j], dist_bytes[j + 1]);
-    rt.distributed_force = ParseTactileDistributed(
-        dist_bytes.data(), dist_bytes.size(), region.sensor_count);
+      dist_data.push_back(static_cast<uint16_t>(
+          (dist_bytes[j] << 8) | dist_bytes[j + 1]));
     current_addr += dist_regs;
-
-    data.emplace(static_cast<TactileSensorId>(i), std::move(rt));
+    data.emplace(static_cast<TactileSensorId>(i),
+                 ParseTactileRegion(regs.data(), static_cast<int>(i), dist_data,
+                                    region.sensor_count));
   }
+
   return data;
 }
 
@@ -876,7 +846,7 @@ void CANFDComm::SetJointsCallback(JointsCallback cb) {
     StopPoll();
 }
 
-void CANFDComm::SetHandStateCallback(HandStateCallback cb) {
+void CANFDComm::SetHandDataCallback(HandStateCallback cb) {
   bool active = false;
   {
     std::lock_guard<std::mutex> lock(cb_mutex_);
@@ -951,32 +921,27 @@ void CANFDComm::PollLoop() {
     if (IsConnected())
       for (const auto& hand : GetConnectedHands()) {
         uint16_t slave = hand.slave_index;
+        DeviceData feedback;
         HandRuntimeState machine = HandRuntimeState::INITIALIZED;
-        if (!GetHandStateMachine(slave, &machine)) continue;
-        if (machine == HandRuntimeState::POWER_ON_SELF_TEST) {
-          if (state) {
-            HandData data;
-            try {
-              state(slave, data, machine);
-            } catch (...) {
-            }
-          }
-          continue;
-        }
-        if (joints && !config_.valid_joints.empty()) {
-          auto data = GetJoints(slave);
-          if (!data.empty()) try {
-              joints(slave, data);
-            } catch (...) {
-            }
-        }
+        const bool state_read =
+            GetHandStateMachine(slave, &machine) == SdkError::OK;
+        // Fail-open: only a confirmed self-test suppresses feedback. A failed
+        // state read must not drop otherwise valid joints/tactile data.
+        const bool read_feedback =
+            !state_read || machine != HandRuntimeState::POWER_ON_SELF_TEST;
         if (state) {
           bool valid = false;
-          auto data = GetHandInfo(slave, &valid);
-          if (valid) try {
-              state(slave, data, machine);
-            } catch (...) {
-            }
+          if (read_feedback) feedback.hand = GetHandInfo(slave, &valid);
+          InvokeCallback("CANFD", "hand-state", state, slave,
+                         valid ? &feedback.hand : nullptr,
+                         state_read ? &machine : nullptr);
+        }
+        if (!read_feedback) continue;
+        if (joints && !config_.valid_joints.empty()) {
+          feedback.joints = GetJoints(slave);
+          if (!feedback.joints.empty()) {
+            InvokeCallback("CANFD", "joints", joints, slave, feedback.joints);
+          }
         }
         bool enabled = false;
         {
@@ -984,26 +949,28 @@ void CANFDComm::PollLoop() {
           enabled = tactile_open_hands_[slave];
         }
         if (enabled && tactile) {
-          auto data = GetTactileData(slave);
-          if (data.size() == config_.tactile_regions.size()) try {
-              tactile(slave, data);
-            } catch (...) {
-            }
+          feedback.tactile = GetTactileData(slave);
+          if (feedback.tactile.size() == config_.tactile_regions.size()) {
+            InvokeCallback("CANFD", "tactile", tactile, slave, feedback.tactile);
+          }
         }
       }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 }
 
-bool CANFDComm::GetHandStateMachine(uint16_t slave, HandRuntimeState* state) {
-  if (slave == 0 || TargetSlaves(slave).empty()) return false;
-
-  if (!IsConnected() || state == nullptr) return false;
+SdkError CANFDComm::GetHandStateMachine(uint16_t slave,
+                                        HandRuntimeState* state) {
+  if (!IsConnected()) return SdkError::NOT_CONNECTED;
+  if (slave == 0 || TargetSlaves(slave).empty() || state == nullptr)
+    return SdkError::INVALID_ARGUMENT;
   std::vector<uint8_t> bytes;
-  if (!ReadInputBytes(slave, 0x1048, 1, &bytes) || bytes.size() < 2)
-    return false;
+  const SdkError error =
+      ReadInputBytes(slave, protocol::kHandRuntimeStateRegister, 1, &bytes);
+  if (error != SdkError::OK) return error;
+  if (bytes.size() < 2) return SdkError::PROTOCOL_ERROR;
   *state = static_cast<HandRuntimeState>(bytes[1]);
-  return true;
+  return SdkError::OK;
 }
 
 std::vector<ConnectedHand> CANFDComm::GetConnectedHands() {
